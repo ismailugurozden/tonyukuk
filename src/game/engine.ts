@@ -140,24 +140,27 @@ import type {
   ShellSlot,
 } from './engineTypes';
 import {
-  _color,
-  _decalNormal,
-  _decalSpin,
-  _decalUp,
   _dir,
-  _euler,
   _forward,
   _laserRail,
   _laserTarget,
   _mat4,
-  _normalMat3,
   _quat,
   _right,
-  _scale,
   _v1,
   _v2,
   _v3,
 } from './engineScratch';
+import {
+  ejectBrassShell,
+  initVfxPools,
+  spawnParticles,
+  spawnTracer,
+  stampBulletDecal,
+  updateSmokesAndParticles,
+  type TracerSlot,
+  type VfxContext,
+} from './vfxParticles';
 
 export type { EngineCallbacks, GraphicsQuality, GraphicsSettings } from './engineTypes';
 
@@ -393,13 +396,7 @@ export class SentinelsEngine {
   private projectiles: ActiveProjectile[] = [];
   private particles: ParticleSlot[] = [];
   private particleMesh!: THREE.InstancedMesh;
-  private tracerPool: Array<{
-    line: THREE.Line;
-    positions: Float32Array;
-    mat: THREE.LineBasicNodeMaterial;
-    active: boolean;
-    life: number;
-  }> = [];
+  private tracerPool: TracerSlot[] = [];
 
   // Unified Input state
   private heldKeys = new Set<string>();
@@ -890,164 +887,19 @@ export class SentinelsEngine {
   }
 
   private initPools(): void {
-    // 1. Zero-GC Instanced Particle Pool (100 sparks/debris)
-    const pGeo = new THREE.BoxGeometry(0.08, 0.08, 0.08);
-    const pMat = new THREE.MeshBasicNodeMaterial({ color: 0xffffff });
-    this.particleMesh = new THREE.InstancedMesh(pGeo, pMat, 100);
-    this.particleMesh.frustumCulled = false;
-    this.particleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    for (let i = 0; i < 100; i++) {
-      this.particles.push({
-        active: false,
-        pos: new THREE.Vector3(),
-        vel: new THREE.Vector3(),
-        life: 0,
-        maxLife: 0.4,
-        size: 1,
-      });
-      _mat4.makeScale(0, 0, 0);
-      this.particleMesh.setMatrixAt(i, _mat4);
-      this.particleMesh.setColorAt(i, _color.setHex(0xf59e0b));
-    }
-    this.particleMesh.instanceMatrix.needsUpdate = true;
-    this.scene.add(this.particleMesh);
+    initVfxPools(this.vfxContext);
+  }
 
-    // 2. Pooled Gravity Ballistic Projectiles (for >35m long-range shots & enemy rounds)
-    const bGeo = new THREE.SphereGeometry(0.055, 6, 6);
-    const bMat = new THREE.MeshBasicNodeMaterial({ color: 0xfde68a });
-    for (let i = 0; i < 20; i++) {
-      const m = new THREE.Mesh(bGeo, bMat);
-      m.visible = false;
-      this.scene.add(m);
-      this.projectiles.push({
-        active: false,
-        pos: new THREE.Vector3(),
-        vel: new THREE.Vector3(),
-        damage: 30,
-        headshotMult: 2,
-        life: 0,
-        fromPlayer: true,
-        mesh: m,
-      });
-    }
-
-    // 3. Ghost of Tsushima Pure TSL Directional Wind-Driven Leaves / Snow / Embers Stream
-    const dustCount = 130;
-    const dustPos = new Float32Array(dustCount * 3);
-    for (let i = 0; i < dustCount; i++) {
-      dustPos[i * 3] = (Math.random() - 0.5) * 90;
-      dustPos[i * 3 + 1] = 0.6 + Math.random() * 14;
-      dustPos[i * 3 + 2] = (Math.random() - 0.5) * 90;
-    }
-    const dustGeo = new THREE.PlaneGeometry(0.24, 0.24);
-    const dustPosAttr = new THREE.InstancedBufferAttribute(dustPos, 3);
-    const dustMat = new THREE.SpriteNodeMaterial({
-      color: 0xe6c79c,
-      transparent: true,
-      depthWrite: false,
-    });
-    const basePos = instancedBufferAttribute(dustPosAttr) as unknown as ReturnType<typeof vec3>;
-    const wt = this.ppWindTime;
-    // Continuous directional steppe gust wrap-around in [-45, +45] with organic curl & flutter
-    const driftX = mod(basePos.x.add(wt.mul(3.4)).add(45.0), 90.0).sub(45.0);
-    const driftZ = mod(basePos.z.add(wt.mul(1.85)).add(45.0), 90.0).sub(45.0);
-    const swirlY = basePos.y.add(sin(wt.mul(1.7).add(basePos.x.mul(0.35))).mul(0.85));
-    const swirlX = driftX.add(cos(wt.mul(1.3).add(basePos.z.mul(0.25))).mul(0.9));
-    dustMat.positionNode = vec3(swirlX, swirlY, driftZ);
-    const dCentered = uv().sub(0.5);
-    const dRadial = clamp(float(1.0).sub(dot(dCentered, dCentered).mul(4.0)), 0.0, 1.0);
-    dustMat.opacityNode = dRadial.mul(0.48);
-    this.ambientDustMat = dustMat;
-    this.ambientDust = new THREE.InstancedMesh(dustGeo, dustMat, dustCount);
-    this.ambientDust.frustumCulled = false;
-    _mat4.identity();
-    for (let i = 0; i < dustCount; i++) {
-      this.ambientDust.setMatrixAt(i, _mat4);
-    }
-    this.ambientDust.instanceMatrix.needsUpdate = true;
-    this.scene.add(this.ambientDust);
-
-    // 4. Pooled Ballistic Tracer Lines (24 reusable lines — zero per-shot allocations)
-    for (let i = 0; i < 24; i++) {
-      const positions = new Float32Array(6);
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-      const mat = new THREE.LineBasicNodeMaterial({
-        color: 0x2dd4bf,
-        transparent: true,
-        opacity: 0.82,
-      });
-      const line = new THREE.Line(geo, mat);
-      line.visible = false;
-      line.frustumCulled = false;
-      this.scene.add(line);
-      this.tracerPool.push({ line, positions, mat, active: false, life: 0 });
-    }
-
-    // 5. Zero-GC Pooled Ejected Brass Shell Casings (48 metallic shells with gravity & floor bounce)
-    const shellGeo = new THREE.CylinderGeometry(0.011, 0.011, 0.044, 6);
-    shellGeo.rotateZ(Math.PI * 0.5);
-    this.shellMesh = new THREE.InstancedMesh(shellGeo, this.mats.brassMetal, 48);
-    this.shellMesh.frustumCulled = false;
-    this.shellMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    for (let i = 0; i < 48; i++) {
-      this.shellPool.push({
-        active: false,
-        pos: new THREE.Vector3(),
-        vel: new THREE.Vector3(),
-        rot: new THREE.Euler(),
-        rotVel: new THREE.Vector3(),
-        life: 0,
-        bounced: false,
-      });
-      _mat4.makeScale(0, 0, 0);
-      this.shellMesh.setMatrixAt(i, _mat4);
-    }
-    this.shellMesh.instanceMatrix.needsUpdate = true;
-    this.scene.add(this.shellMesh);
-
-    // 6. Zero-GC Pooled Pure TSL Bullet Impact Decals (64 surface-aligned scorched craters)
-    const decalGeo = new THREE.PlaneGeometry(0.18, 0.18);
-    const decalMat = new THREE.MeshBasicNodeMaterial({
-      transparent: true,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
-    });
-    const dUv = uv().sub(0.5);
-    const dDistSq = dot(dUv, dUv);
-    const coreMask = float(1.0).sub(smoothstep(0.012, 0.045, dDistSq));
-    const scorchMask = float(1.0).sub(smoothstep(0.035, 0.22, dDistSq));
-    decalMat.colorNode = mix(color(0x2b241d), color(0x090807), coreMask);
-    decalMat.opacityNode = scorchMask.mul(0.88);
-    this.decalMesh = new THREE.InstancedMesh(decalGeo, decalMat, this.decalPoolSize);
-    this.decalMesh.frustumCulled = false;
-    this.decalMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    _mat4.makeScale(0, 0, 0);
-    for (let i = 0; i < this.decalPoolSize; i++) {
-      this.decalMesh.setMatrixAt(i, _mat4);
-    }
-    this.decalMesh.instanceMatrix.needsUpdate = true;
-    this.scene.add(this.decalMesh);
-
-    // 7. Pure TSL Animated Holographic 3D Tactical Ping Beacon (zero raw GLSL, 1 reusable mesh)
-    const pingGeo = new THREE.CylinderGeometry(0.14, 0.26, 3.6, 12, 1, true);
-    pingGeo.translate(0, 1.8, 0);
-    const pingMat = new THREE.MeshBasicNodeMaterial({
-      transparent: true,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    const pingFadeY = float(1.0).sub(smoothstep(0.05, 0.95, uv().y));
-    const pingScan = sin(uv().y.mul(18.0).sub(this.ppWindTime.mul(6.5)))
-      .mul(0.25)
-      .add(0.75);
-    pingMat.colorNode = mix(color(0x2dd4bf), color(0xef4444), this.ppPingHostile);
-    pingMat.opacityNode = pingFadeY.mul(pingScan).mul(0.46);
-    this.pingBeacon = new THREE.Mesh(pingGeo, pingMat);
-    this.pingBeacon.visible = false;
-    this.scene.add(this.pingBeacon);
+  /**
+   * Structural view of this engine for the extracted VFX module.
+   *
+   * TS refuses `this` where an interface needs public members that the class declares
+   * private, so the narrowing lives here in one documented place. The field list is
+   * checked by VfxContext itself: add or rename a field there and this cast fails to
+   * compile, which keeps the two in sync without loosening the engine's encapsulation.
+   */
+  private get vfxContext(): VfxContext {
+    return this as unknown as VfxContext;
   }
 
   private triggerTacticalPing(): void {
@@ -1107,55 +959,11 @@ export class SentinelsEngine {
   }
 
   private stampBulletDecal(hit: THREE.Intersection, wallMat?: WallbangMaterial): void {
-    if (!hit.face || !this.decalMesh) return;
-    _normalMat3.getNormalMatrix(hit.object.matrixWorld);
-    _decalNormal.copy(hit.face.normal).applyMatrix3(_normalMat3).normalize();
-    if (_decalNormal.lengthSq() < 0.01) return;
-
-    _quat.setFromUnitVectors(_decalUp, _decalNormal);
-    _decalSpin.setFromAxisAngle(_decalUp, Math.random() * Math.PI * 2);
-    _quat.multiply(_decalSpin);
-
-    _v3.copy(hit.point).addScaledVector(_decalNormal, 0.018);
-    const sc =
-      (wallMat === 'metal' ? 0.78 : wallMat === 'wood' ? 1.15 : 1.0) *
-      (0.85 + Math.random() * 0.3);
-    _scale.set(sc, sc, sc);
-    _mat4.compose(_v3, _quat, _scale);
-
-    this.decalMesh.setMatrixAt(this.decalCursor, _mat4);
-    this.decalMesh.instanceMatrix.needsUpdate = true;
-    this.decalCursor = (this.decalCursor + 1) % this.decalPoolSize;
+    stampBulletDecal(this.vfxContext, hit, wallMat);
   }
 
   private ejectBrassShell(): void {
-    let slot = this.shellPool.find((s) => !s.active);
-    if (!slot) {
-      slot = this.shellPool.reduce((a, b) => (a.life < b.life ? a : b));
-    }
-    this.camera.getWorldPosition(_v1);
-    this.camera.getWorldDirection(_dir);
-    _right.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
-
-    slot.active = true;
-    slot.bounced = false;
-    slot.life = 2.6;
-    slot.pos
-      .copy(_v1)
-      .addScaledVector(_dir, 0.42)
-      .addScaledVector(_right, 0.24);
-    slot.pos.y -= 0.14;
-
-    slot.vel
-      .set(0, 1.55 + Math.random() * 0.65, 0)
-      .addScaledVector(_right, 1.9 + Math.random() * 0.9)
-      .addScaledVector(_dir, -0.35 + (Math.random() - 0.5) * 0.4);
-    slot.rot.set(Math.random() * Math.PI, this.yaw, Math.random() * Math.PI);
-    slot.rotVel.set(
-      (Math.random() - 0.5) * 26,
-      (Math.random() - 0.5) * 22,
-      (Math.random() - 0.5) * 26
-    );
+    ejectBrassShell(this.vfxContext);
   }
 
   private notifyEnemiesOfSound(
@@ -1193,48 +1001,11 @@ export class SentinelsEngine {
     speed = 5.5,
     sizeScale = 1.0
   ): void {
-    let spawned = 0;
-    _color.setHex(colorHex);
-    for (let i = 0; i < this.particles.length && spawned < count; i++) {
-      const p = this.particles[i];
-      if (!p.active) {
-        p.active = true;
-        p.pos.set(x, y, z);
-        p.vel.set(
-          (Math.random() - 0.5) * speed * 2,
-          Math.random() * speed * 1.1 + 0.8,
-          (Math.random() - 0.5) * speed * 2
-        );
-        p.life = 0.25 + Math.random() * 0.35;
-        p.maxLife = p.life;
-        p.size = (0.65 + Math.random() * 0.9) * sizeScale;
-        this.particleMesh.setColorAt(i, _color);
-        spawned++;
-      }
-    }
-    if (this.particleMesh.instanceColor) {
-      this.particleMesh.instanceColor.needsUpdate = true;
-    }
+    spawnParticles(this.vfxContext, x, y, z, count, colorHex, speed, sizeScale);
   }
 
   private spawnTracer(from: THREE.Vector3, to: THREE.Vector3, colorHex = 0x2dd4bf): void {
-    let slot = this.tracerPool.find((t) => !t.active);
-    if (!slot) {
-      // Recycle oldest tracer when all 24 slots are busy
-      slot = this.tracerPool.reduce((a, b) => (a.life < b.life ? a : b));
-    }
-    slot.positions[0] = from.x;
-    slot.positions[1] = from.y;
-    slot.positions[2] = from.z;
-    slot.positions[3] = to.x;
-    slot.positions[4] = to.y;
-    slot.positions[5] = to.z;
-    const posAttr = slot.line.geometry.getAttribute('position') as THREE.BufferAttribute;
-    posAttr.needsUpdate = true;
-    slot.mat.color.setHex(colorHex);
-    slot.active = true;
-    slot.life = 0.085;
-    slot.line.visible = true;
+    spawnTracer(this.vfxContext, from, to, colorHex);
   }
 
   private getWeaponStats(wId: WeaponId): ComputedWeaponStats {
@@ -4439,143 +4210,7 @@ export class SentinelsEngine {
   }
 
   private updateSmokesAndParticles(dt: number): void {
-    // Volumetric 3D Smoke update + 2.5s radial blast cutout
-    for (let i = this.activeSmokes.length - 1; i >= 0; i--) {
-      const s = this.activeSmokes[i];
-      s.life -= dt;
-      s.mat.uTime.value += dt;
-      if (s.cutoutTimer > 0) {
-        s.cutoutTimer = Math.max(0, s.cutoutTimer - dt);
-        s.mat.uCutoutStrength.value = Math.min(1, s.cutoutTimer / 0.4);
-      } else {
-        s.mat.uCutoutStrength.value = 0;
-      }
-      s.mat.uOpacity.value = Math.min(0.84, s.life * 0.45);
-      if (s.life <= 0) {
-        this.scene.remove(s.group);
-        this.disposeObject3D(s.group);
-        this.activeSmokes.splice(i, 1);
-      }
-    }
-
-    // Pooled InstancedMesh particles
-    let dirty = false;
-    for (let i = 0; i < this.particles.length; i++) {
-      const p = this.particles[i];
-      if (!p.active) continue;
-      dirty = true;
-      p.life -= dt;
-      if (p.life <= 0) {
-        p.active = false;
-        _mat4.makeScale(0, 0, 0);
-        this.particleMesh.setMatrixAt(i, _mat4);
-        continue;
-      }
-      p.vel.y -= 14 * dt;
-      p.pos.addScaledVector(p.vel, dt);
-      const s = p.size * (p.life / p.maxLife);
-      _scale.set(s, s, s);
-      _mat4.compose(p.pos, _quat, _scale);
-      this.particleMesh.setMatrixAt(i, _mat4);
-    }
-    if (dirty) {
-      this.particleMesh.instanceMatrix.needsUpdate = true;
-    }
-
-    // Pooled tracer line decay (zero allocations / disposals during combat)
-    for (const tr of this.tracerPool) {
-      if (!tr.active) continue;
-      tr.life -= dt;
-      if (tr.life <= 0) {
-        tr.active = false;
-        tr.line.visible = false;
-      }
-    }
-
-    // Destructible crate impact shake
-    if (this.arena) {
-      for (const prop of this.arena.destructibles) {
-        if (!prop.destroyed && prop.shakeTimer > 0) {
-          prop.shakeTimer = Math.max(0, prop.shakeTimer - dt);
-          const mag = prop.shakeTimer * 0.45;
-          prop.mesh.position.set(
-            prop.x + (Math.random() - 0.5) * mag,
-            prop.baseY,
-            prop.z + (Math.random() - 0.5) * mag
-          );
-          if (prop.shakeTimer <= 0) {
-            prop.mesh.position.set(prop.x, prop.baseY, prop.z);
-          }
-        }
-      }
-    }
-
-    // Physical tumbling plank debris (gravity + floor bounce)
-    for (let i = this.debrisPieces.length - 1; i >= 0; i--) {
-      const d = this.debrisPieces[i];
-      d.life -= dt;
-      if (d.life <= 0) {
-        this.scene.remove(d.mesh);
-        this.debrisPieces.splice(i, 1);
-        continue;
-      }
-      d.vel.y -= 16.5 * dt;
-      d.mesh.position.addScaledVector(d.vel, dt);
-      d.mesh.rotation.x += d.rotVel.x * dt;
-      d.mesh.rotation.y += d.rotVel.y * dt;
-      d.mesh.rotation.z += d.rotVel.z * dt;
-      if (d.mesh.position.y < 0.04) {
-        d.mesh.position.y = 0.04;
-        d.vel.y = Math.abs(d.vel.y) * 0.32;
-        d.vel.x *= 0.76;
-        d.vel.z *= 0.76;
-        d.rotVel.multiplyScalar(0.65);
-      }
-      if (d.life < 0.6) {
-        const s = Math.max(0.01, d.life / 0.6);
-        d.mesh.scale.setScalar(s);
-      }
-    }
-
-    // Pooled spinning brass shell casings physics (gravity + floor bounce + clink)
-    let shellsDirty = false;
-    for (let i = 0; i < this.shellPool.length; i++) {
-      const sh = this.shellPool[i];
-      if (!sh.active) continue;
-      shellsDirty = true;
-      sh.life -= dt;
-      if (sh.life <= 0) {
-        sh.active = false;
-        _mat4.makeScale(0, 0, 0);
-        this.shellMesh.setMatrixAt(i, _mat4);
-        continue;
-      }
-      sh.vel.y -= 13.8 * dt;
-      sh.pos.addScaledVector(sh.vel, dt);
-      sh.rot.x += sh.rotVel.x * dt;
-      sh.rot.y += sh.rotVel.y * dt;
-      sh.rot.z += sh.rotVel.z * dt;
-      if (sh.pos.y < this.py + 0.015) {
-        sh.pos.y = this.py + 0.015;
-        if (!sh.bounced) {
-          sh.bounced = true;
-          this.audio.playShellClink(this.getGroundSurfaceMaterial());
-        }
-        sh.vel.y = Math.abs(sh.vel.y) * 0.36;
-        sh.vel.x *= 0.62;
-        sh.vel.z *= 0.62;
-        sh.rotVel.multiplyScalar(0.5);
-      }
-      const scaleFade = sh.life < 0.4 ? sh.life / 0.4 : 1;
-      _euler.copy(sh.rot);
-      _quat.setFromEuler(_euler);
-      _scale.set(scaleFade, scaleFade, scaleFade);
-      _mat4.compose(sh.pos, _quat, _scale);
-      this.shellMesh.setMatrixAt(i, _mat4);
-    }
-    if (shellsDirty) {
-      this.shellMesh.instanceMatrix.needsUpdate = true;
-    }
+    updateSmokesAndParticles(this.vfxContext, dt);
   }
 
   private updateCameraRig(dt: number): void {
