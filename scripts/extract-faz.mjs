@@ -272,13 +272,21 @@ for (const t of targets) {
   const siblingFixed = converted.map((l) =>
     targets.reduce((acc, sib) => acc.replace(new RegExp(`\\bctx\\.${sib}\\(`, 'g'), `${sib}(ctx, `), l)
   );
-  // First line: `  private name(args): ret {` -> `export function name(ctx: <Name>Context, args...)`
+  // First line may hold only `export function name(` when the parameter list spans lines.
   const first = siblingFixed[0];
-  const sigMatch = /^export function ([A-Za-z0-9_$]+)\(([^)]*)\)/.exec(first);
-  if (sigMatch) {
-    const params = sigMatch[2].trim();
-    const newParams = params ? `ctx: ${name}Context, ${params}` : `ctx: ${name}Context`;
-    siblingFixed[0] = first.replace(/\(([^)]*)\)/, `(${newParams})`);
+  const openMatch = /^export function ([A-Za-z0-9_$]+)\(/.exec(first);
+  if (openMatch) {
+    const fnName = openMatch[1];
+    if (first.includes(')')) {
+      // Single-line parameter list.
+      siblingFixed[0] = first.replace(
+        /\(([^)]*)\)/,
+        (_m0, params) => (params.trim() ? `(ctx: ${name}Context, ${params.trim()})` : `(ctx: ${name}Context)`)
+      );
+    } else {
+      // Multi-line parameter list: inject ctx right after the opening paren.
+      siblingFixed[0] = first.replace(`export function ${fnName}(`, `export function ${fnName}(ctx: ${name}Context, `);
+    }
   }
   fnBlocks.push(siblingFixed.join('\n'));
 }

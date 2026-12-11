@@ -251,6 +251,12 @@ import {
   updateTitleFlyover,
   type ModeRulesContext,
 } from './modeRules';
+import {
+  damageDestructibleProp,
+  notifyEnemiesOfSound,
+  pushHudSnapshot,
+  type HudSnapshotContext,
+} from './hudSnapshot';
 
 export type { EngineCallbacks, GraphicsQuality, GraphicsSettings } from './engineTypes';
 
@@ -1012,30 +1018,8 @@ export class SentinelsEngine {
     ejectBrassShell(this.vfxContext);
   }
 
-  private notifyEnemiesOfSound(
-    soundX: number,
-    soundZ: number,
-    kind: SoundStimulusInput['kind']
-  ): void {
-    if (kind === 'silent') return;
-    for (const e of this.enemies) {
-      if (!e.alive || e.stunTimer > 0) continue;
-      const stim = evaluateSoundStimulus({
-        soundX,
-        soundZ,
-        enemyX: e.x,
-        enemyZ: e.z,
-        kind,
-      });
-      if (!stim.heard) continue;
-      e.alertLevel = Math.min(1, e.alertLevel + stim.urgency * 0.85);
-      e.investigateX = soundX;
-      e.investigateZ = soundZ;
-      if (e.state === 'patrol') {
-        e.state = 'investigate';
-        e.stateTimer = Math.min(e.stateTimer, 0.45);
-      }
-    }
+  private notifyEnemiesOfSound(     soundX: number,     soundZ: number,     kind: SoundStimulusInput['kind']   ): void {
+    notifyEnemiesOfSound(this.hudContext, soundX, soundZ, kind);
   }
 
   private spawnParticles(
@@ -1289,56 +1273,7 @@ export class SentinelsEngine {
   }
 
   private damageDestructibleProp(propId: string, damage: number, hitPoint: THREE.Vector3): void {
-    if (!this.arena) return;
-    const prop = this.arena.destructibles.find((d) => d.id === propId);
-    if (!prop || prop.destroyed) return;
-
-    prop.hp -= damage;
-    prop.shakeTimer = 0.14;
-    this.spawnParticles(hitPoint.x, hitPoint.y, hitPoint.z, 8, 0x8c6239, 5.2);
-
-    if (prop.hp <= 0) {
-      prop.destroyed = true;
-      prop.mesh.visible = false;
-      prop.collider.disabled = true;
-      const idx = this.arena.shootableMeshes.indexOf(prop.mesh);
-      if (idx !== -1) this.arena.shootableMeshes.splice(idx, 1);
-
-      this.audio.playExplosion();
-      this.spawnParticles(prop.x, prop.y + prop.h * 0.5, prop.z, 18, 0x9c6e41, 7.2);
-
-      // Spawn physical tumbling wooden planks with gravity + floor bounce
-      for (let i = 0; i < 8; i++) {
-        const plank = new THREE.Mesh(this.plankGeo, this.mats.woodCrate);
-        plank.position.set(
-          prop.x + (Math.random() - 0.5) * prop.w * 0.7,
-          prop.y + 0.25 + Math.random() * prop.h * 0.7,
-          prop.z + (Math.random() - 0.5) * prop.d * 0.7
-        );
-        plank.rotation.set(
-          Math.random() * Math.PI,
-          Math.random() * Math.PI,
-          Math.random() * Math.PI
-        );
-        plank.castShadow = !this.isSoftwareGl;
-        this.scene.add(plank);
-        this.debrisPieces.push({
-          mesh: plank,
-          vel: new THREE.Vector3(
-            (Math.random() - 0.5) * 6.5,
-            2.4 + Math.random() * 3.8,
-            (Math.random() - 0.5) * 6.5
-          ),
-          rotVel: new THREE.Vector3(
-            (Math.random() - 0.5) * 11,
-            (Math.random() - 0.5) * 11,
-            (Math.random() - 0.5) * 11
-          ),
-          life: 3.4,
-          maxLife: 3.4,
-        });
-      }
-    }
+    damageDestructibleProp(this.hudContext, propId, damage, hitPoint);
   }
 
   private spawnProjectile(
@@ -1771,183 +1706,7 @@ export class SentinelsEngine {
   }
 
   private pushHudSnapshot(): void {
-    const wId = this.getActiveWeaponId();
-    const stats = this.getWeaponStats(wId);
-    const pool = this.ammoByWeapon[wId] ?? { mag: stats.magSize, reserve: 90 };
-    const op = OPERATORS[this.operatorId];
-    const streak = this.mode === 'raid_6v6' ? getUnlockedScorestreak(this.score, this.usedStreaks) : null;
-
-    const blips: RadarBlip[] = [];
-    const thermal = this.operatorId === 'borte' && this.abilityState === 'active';
-    const uavActive = this.uavTimer > 0;
-    const isBilge = this.operatorId === 'bilge';
-    let bilgeSenseActive = false;
-
-    for (const e of this.enemies) {
-      if (!e.alive) continue;
-      const dist = Math.hypot(e.x - this.px, e.z - this.pz);
-      const bilgeReveal = isBilge && dist <= 15;
-      if (bilgeReveal) bilgeSenseActive = true;
-      const revealed = thermal || uavActive || bilgeReveal;
-      if (revealed || dist < 24 || e.state === 'firing') {
-        blips.push({ x: e.x, z: e.z, type: 'enemy', revealed });
-      }
-    }
-    if (this.activeTurret) {
-      blips.push({ x: this.activeTurret.x, z: this.activeTurret.z, type: 'turret' });
-    }
-    if (this.arena) {
-      for (const inter of this.arena.interactables) {
-        if (inter.used) continue;
-        blips.push({
-          x: inter.x,
-          z: inter.z,
-          type: inter.type === 'extract' ? 'extract' : inter.type === 'loot' ? 'loot' : 'objective',
-        });
-      }
-    }
-
-    if (this.activePing.active) {
-      blips.push({
-        x: this.activePing.x,
-        z: this.activePing.z,
-        type: 'ping',
-        revealed: this.activePing.kind === 'hostile',
-      });
-    }
-
-    const moveRatio = Math.min(1, Math.hypot(this.vx, this.vz) / 6);
-    const crouchBonus = this.isCrouching ? 0.65 : 1.0;
-    const laserBonus = computeLaserSpreadMultiplier(this.laserOn, this.mouseAdsHeld);
-    const crosshairSpread = this.mouseAdsHeld
-      ? 4
-      : Math.round((8 + moveRatio * 14 + this.shotIndexInSpray * 2.5) * crouchBonus * laserBonus);
-
-    const damageDirRad =
-      this.damageDirAlpha > 0.02
-        ? computeDamageIndicatorAngle(
-            this.px,
-            this.pz,
-            this.yaw,
-            this.lastDamageAttackerX,
-            this.lastDamageAttackerZ
-          )
-        : 0;
-
-    const pingProj = this.activePing.active
-      ? projectWorldPointToScreen({
-          camX: this.camera.position.x,
-          camY: this.camera.position.y,
-          camZ: this.camera.position.z,
-          camYaw: this.camera.rotation.y,
-          camPitch: this.camera.rotation.x,
-          fovDeg: this.camera.fov,
-          aspect: this.camera.aspect,
-          worldX: this.activePing.x,
-          worldY: this.activePing.y + (this.activePing.kind === 'hostile' ? 2.15 : 0.75),
-          worldZ: this.activePing.z,
-        })
-      : { xPct: 50, yPct: 50, inFront: false, distanceMeters: 0 };
-
-    this.callbacks.onHudUpdate({
-      hp: Math.round(this.hp),
-      maxHp: this.maxHp,
-      armor: Math.round(this.armor),
-      maxArmor: this.maxArmor,
-      armorTier: this.economy.armorTier,
-      ammo: pool.mag,
-      magSize: stats.magSize,
-      reserve: pool.reserve,
-      reloading: this.reloading,
-      reloadProgress: this.reloading
-        ? Math.min(1, 1 - this.reloadTimer / Math.max(0.1, this.reloadDuration))
-        : 0,
-      weaponId: wId,
-      activeSlot: this.activeSlot,
-      isAds: this.mouseAdsHeld,
-      isSilentWalk: this.heldKeys.has('ShiftLeft') || this.heldKeys.has('ShiftRight'),
-      isCrouching: this.isCrouching,
-      isSliding: this.slideTimer > 0,
-      slideCooldown: Number(this.slideCooldown.toFixed(1)),
-      peekAngle: Math.round(this.peekTilt * 18),
-      crosshairSpread,
-      hitmarkerType: this.hitmarkerType,
-      damageFlash: this.damageFlash,
-      damageDirRad,
-      damageDirAlpha: this.damageDirAlpha,
-      flashBlind: this.flashBlind,
-      plantProgress: this.plantProgress,
-      plateProgress:
-        this.plateTimer > 0
-          ? Math.min(1, 1 - this.plateTimer / Math.max(0.1, this.plateDuration))
-          : 0,
-      abilityState: this.abilityState,
-      abilityTimer: Number(this.abilityTimer.toFixed(1)),
-      abilityDuration: op.durationSec,
-      abilityCooldown: op.cooldownSec,
-      smokes: this.smokesCount,
-      flashes: this.flashesCount,
-      plates: this.platesCount,
-      credits: this.economy.credits,
-      score: this.score,
-      scorestreakReady: streak ? streak.nameKey : null,
-      playerScore: this.playerScore,
-      enemyScore: this.enemyScore,
-      targetScore: GAME_MODES[this.mode].targetScore,
-      roundNumber: this.economy.roundNumber,
-      roundPhase: this.roundPhase,
-      phaseTimer: Math.max(0, Math.ceil(this.phaseTimer)),
-      bombTimer: Math.max(0, Math.ceil(this.bombTimer)),
-      bombPlanted: this.bombPlanted,
-      bombPlantedByPlayer: this.bombPlantedByPlayer,
-      hasDefuseKit: this.economy.hasDefuseKit,
-      empPhase: this.empPhase,
-      empRadius: this.empSpecRadius,
-      outsideEmp: this.mode === 'steppe_br' && Math.hypot(this.px, this.pz) > this.empArenaRadius,
-      damOpened: this.damOpened,
-      powerOut: this.powerOut,
-      powerTimer: Math.max(0, Math.ceil(this.powerTimer)),
-      extractProgress: Math.round(this.extractProgress * 100),
-      cameraMode: this.cameraMode,
-      pointerLocked: this.pointerLocked,
-      interactPrompt: this.getInteractPromptKey(),
-      calloutKey: this.getCurrentCallout(),
-      bannerKey: this.bannerKey,
-      playerX: this.px,
-      playerZ: this.pz,
-      playerYaw: this.yaw,
-      radarBlips: blips,
-      killFeed: [...this.killFeed],
-      eliminations: this.eliminations,
-      headshots: this.headshots,
-      aliveEnemies: this.enemies.filter((e) => e.alive).length,
-      shieldHp: Math.round(this.shieldHp),
-      thermalActive: thermal,
-      uavActive,
-      bilgeSenseActive,
-      cloakActive: this.operatorId === 'tomris' && this.abilityState === 'active',
-      fireMode: this.getActiveFireMode(),
-      holdingBreath: this.breathHold.holding,
-      breathStamina: this.breathHold.stamina,
-      barrelHeat: this.barrelHeat,
-      suppression: this.suppression,
-      pingHud: {
-        active: this.activePing.active,
-        kind: this.activePing.kind,
-        xPct: pingProj.xPct,
-        yPct: pingProj.yPct,
-        distanceMeters: pingProj.distanceMeters,
-        inFront: pingProj.inFront,
-      },
-      flashlightOn: this.flashlightOn,
-      laserOn: this.laserOn,
-      elapsedSec: Math.floor(this.matchElapsed),
-      multiKillTier: this.multiKillTier,
-      multiKillTimer: this.multiKillTimer,
-      pingBearingDeg: this.activePing.active
-        ? computeWorldBearingDeg(this.px, this.pz, this.activePing.x, this.activePing.z)
-        : null,
-    });
+    pushHudSnapshot(this.hudContext);
   }
 
   // --- Render Loop with Safe Software-WebGL / WebGPU afterDraw Pacing ---
@@ -2163,5 +1922,13 @@ export class SentinelsEngine {
    */
   private get modeContext(): ModeRulesContext {
     return this as unknown as ModeRulesContext;
+  }
+
+  /**
+   * Structural view of this engine for the extracted module. Same rationale as the
+   * other context getters: a single documented narrowing keeps encapsulation intact.
+   */
+  private get hudContext(): HudSnapshotContext {
+    return this as unknown as HudSnapshotContext;
   }
 }
