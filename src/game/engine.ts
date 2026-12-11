@@ -175,6 +175,21 @@ import {
   type InputContext,
 } from './engineInput';
 import { updateEnemies, type EnemyDirectorContext } from './enemyDirector';
+import {
+  damageHazardBarrel,
+  detonateHazardBarrel,
+  spawnHazardBarrels,
+  updateHazardBarrels,
+  type HazardBarrelContext,
+} from './hazardBarrels';
+import {
+  applyDamageToEnemy,
+  applyDamageToPlayer,
+  respawnPlayerSafe,
+  spawnProjectile,
+  updateProjectiles,
+  type CombatContext,
+} from './combatDamage';
 
 export type { EngineCallbacks, GraphicsQuality, GraphicsSettings } from './engineTypes';
 
@@ -2227,204 +2242,27 @@ export class SentinelsEngine {
   }
 
   private spawnHazardBarrels(): void {
-    if (!this.arena) return;
-    const spotsByMode: Record<GameModeId, Array<[number, number]>> = {
-      otuken_5v5: [
-        [-3.2, 14.3],
-        [3.2, 14.3],
-        [-4.8, -6.5],
-        [4.8, -6.5],
-      ],
-      raid_6v6: [
-        [-6.5, 9.0],
-        [6.5, 9.0],
-        [-8.0, -9.5],
-        [8.0, -9.5],
-      ],
-      steppe_br: [
-        [-10.5, 11.0],
-        [10.5, 11.0],
-        [-12.0, -14.0],
-        [12.0, -14.0],
-      ],
-      caravan_extraction: [
-        [-5.8, 12.0],
-        [5.8, 12.0],
-        [-7.5, -10.5],
-        [7.5, -10.5],
-      ],
-    };
-    const spots = spotsByMode[this.mode];
-    const drumGeo = new THREE.CylinderGeometry(0.36, 0.36, 1.08, 16);
-    const hoopGeo = new THREE.TorusGeometry(0.368, 0.024, 6, 18);
-    hoopGeo.rotateX(Math.PI * 0.5);
-
-    spots.forEach(([bx, bz], idx) => {
-      const id = `hazard_barrel_${idx}`;
-      const uHeat = uniform(0);
-      const drumMat = new THREE.MeshStandardNodeMaterial({
-        roughness: 0.42,
-        metalness: 0.48,
-      });
-      // Procedural TSL military hazard stripe band (crimson steel + amber/obsidian chevron band)
-      const bandMask = smoothstep(0.36, 0.39, uv().y).mul(
-        float(1.0).sub(smoothstep(0.61, 0.64, uv().y))
-      );
-      const stripeWave = smoothstep(
-        0.46,
-        0.54,
-        fract(uv().x.mul(7.0).add(uv().y.mul(3.2)))
-      );
-      const hazardBand = mix(color(0x16191f), color(0xf59e0b), stripeWave);
-      const bodyPaint = mix(color(0x9b1c1c), hazardBand, bandMask);
-      drumMat.colorNode = bodyPaint;
-      drumMat.emissiveNode = color(0xff5a1f).mul(uHeat);
-
-      const group = new THREE.Group();
-      group.position.set(bx, 0, bz);
-
-      const hitMesh = new THREE.Mesh(drumGeo.clone(), drumMat);
-      hitMesh.position.y = 0.54;
-      hitMesh.castShadow = !this.isSoftwareGl;
-      hitMesh.receiveShadow = true;
-      hitMesh.userData = { hazardBarrelId: id, wallbang: 'metal' as WallbangMaterial };
-      group.add(hitMesh);
-
-      const hoopMat = this.mats.obsidianMetal;
-      for (const hy of [0.18, 0.54, 0.9]) {
-        const hoop = new THREE.Mesh(hoopGeo.clone(), hoopMat);
-        hoop.position.y = hy;
-        group.add(hoop);
-      }
-
-      this.scene.add(group);
-      this.arena!.shootableMeshes.push(hitMesh);
-      this.hazardBarrels.push({
-        state: {
-          id,
-          x: bx,
-          y: 0.54,
-          z: bz,
-          hp: 60,
-          maxHp: 60,
-          leaking: false,
-          detonated: false,
-          fuseTimer: 0,
-        },
-        group,
-        hitMesh,
-        uHeat,
-        sparkTimer: 0,
-      });
-    });
-
-    drumGeo.dispose();
-    hoopGeo.dispose();
+    spawnHazardBarrels(this.hazardBarrelContext);
   }
 
   private damageHazardBarrel(barrelId: string, damage: number, hitPoint: THREE.Vector3): void {
-    const barrel = this.hazardBarrels.find((b) => b.state.id === barrelId);
-    if (!barrel || barrel.state.detonated) return;
-
-    const outcome = evaluateBarrelDamage(barrel.state, damage);
-    this.spawnParticles(hitPoint.x, hitPoint.y, hitPoint.z, 7, 0xfbbf24, 5.4, 0.25);
-    this.hitmarkerType = 'body';
-    this.hitmarkerTimer = 0.14;
-    this.audio.playHitmarker(false, false);
-
-    if (outcome.leakingStarted) {
-      this.audio.playBarrelHiss();
-    }
-    if (outcome.detonatedNow) {
-      this.detonateHazardBarrel(barrel);
-    }
+    damageHazardBarrel(this.hazardBarrelContext, barrelId, damage, hitPoint);
   }
 
   private detonateHazardBarrel(barrel: HazardBarrelRuntime): void {
-    barrel.state.detonated = true;
-    barrel.state.leaking = false;
-    barrel.group.visible = false;
-    if (this.arena) {
-      const idx = this.arena.shootableMeshes.indexOf(barrel.hitMesh);
-      if (idx !== -1) this.arena.shootableMeshes.splice(idx, 1);
-    }
-
-    const bx = barrel.state.x;
-    const by = barrel.state.y;
-    const bz = barrel.state.z;
-    const distPlayer = Math.hypot(this.px - bx, this.pz - bz);
-
-    // Spatial blast audio + transient zero-shadow orange fireball flash
-    this.audio.playBarrelExplosion(distPlayer);
-    this.blastPointLight.position.set(bx, by + 1.1, bz);
-    this.blastPointLight.intensity = 95;
-    this.notifyEnemiesOfSound(bx, bz, 'gunshot_loud');
-
-    // Layered fireball, bright ember core, and heavy scorch smoke VFX
-    this.spawnParticles(bx, by + 0.5, bz, 26, 0xff6b1a, 11.5, 0.72);
-    this.spawnParticles(bx, by + 0.8, bz, 18, 0xfde047, 13.5, 0.32);
-    this.spawnParticles(bx, by + 1.1, bz, 16, 0x334155, 6.2, 1.15);
-
-    // Apply radial blast damage to nearby enemies
-    for (const enemy of this.enemies) {
-      if (!enemy.alive) continue;
-      const d = Math.hypot(enemy.x - bx, enemy.z - bz);
-      const blast = computeBlastFalloff(d, 8.8, 140);
-      if (blast.inRadius && blast.damage > 0) {
-        this.applyDamageToEnemy(enemy, blast.damage, false, this.getActiveWeaponId());
-      }
-    }
-
-    // Apply camera shockwave trauma, suppression, and close-range self-damage to player
-    const playerBlast = computeBlastFalloff(distPlayer, 8.8, 72);
-    if (playerBlast.inRadius) {
-      this.cameraTrauma = Math.min(1, this.cameraTrauma + playerBlast.trauma);
-      this.suppression = Math.min(1, this.suppression + playerBlast.suppression);
-      this.dynamicChromaticKick = Math.min(0.18, this.dynamicChromaticKick + 0.09);
-      if (playerBlast.damage > 8) {
-        this.applyDamageToPlayer(playerBlast.damage, true, bx, bz);
-      }
-    } else if (distPlayer < 26) {
-      this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.24 * (1 - distPlayer / 26));
-    }
-
-    // Trigger chain-reaction detonations on nearby intact barrels
-    for (const other of this.hazardBarrels) {
-      if (other === barrel || other.state.detonated) continue;
-      const dOther = Math.hypot(other.state.x - bx, other.state.z - bz);
-      const chain = computeBlastFalloff(dOther, 8.8, 140);
-      if (chain.triggersChain) {
-        other.state.hp = 0;
-        this.detonateHazardBarrel(other);
-      }
-    }
+    detonateHazardBarrel(this.hazardBarrelContext, barrel);
   }
 
   private updateHazardBarrels(dt: number): void {
-    for (const barrel of this.hazardBarrels) {
-      if (barrel.state.detonated) continue;
-      if (barrel.state.leaking) {
-        barrel.state.fuseTimer -= dt;
-        barrel.uHeat.value = 0.65 + Math.sin(this.matchElapsed * 24) * 0.45;
-        barrel.sparkTimer -= dt;
-        if (barrel.sparkTimer <= 0) {
-          barrel.sparkTimer = 0.14;
-          this.spawnParticles(
-            barrel.state.x,
-            barrel.state.y + 0.45,
-            barrel.state.z,
-            3,
-            0xfbbf24,
-            4.2,
-            0.22
-          );
-        }
-        if (barrel.state.fuseTimer <= 0) {
-          barrel.state.hp = 0;
-          this.detonateHazardBarrel(barrel);
-        }
-      }
-    }
+    updateHazardBarrels(this.hazardBarrelContext, dt);
+  }
+
+  /**
+   * Structural view of this engine for the extracted hazard-barrel module. Same rationale
+   * as the other context getters: one documented narrowing keeps encapsulation intact.
+   */
+  private get hazardBarrelContext(): HazardBarrelContext {
+    return this as unknown as HazardBarrelContext;
   }
 
   private updateLaserSight(dt: number): void {
@@ -2571,20 +2409,7 @@ export class SentinelsEngine {
     headshotMult: number,
     fromPlayer: boolean
   ): void {
-    for (const p of this.projectiles) {
-      if (!p.active) {
-        p.active = true;
-        p.pos.copy(origin);
-        p.vel.copy(dir).multiplyScalar(speed);
-        p.damage = damage;
-        p.headshotMult = headshotMult;
-        p.life = 2.6;
-        p.fromPlayer = fromPlayer;
-        p.mesh.position.copy(origin);
-        p.mesh.visible = true;
-        return;
-      }
-    }
+    spawnProjectile(this.combatContext, origin, dir, speed, damage, headshotMult, fromPlayer);
   }
 
   private applyDamageToEnemy(
@@ -2593,102 +2418,7 @@ export class SentinelsEngine {
     headshot: boolean,
     weaponId: WeaponId
   ): void {
-    if (!enemy.alive || dmg <= 0) return;
-    enemy.hp -= dmg;
-    enemy.hitFlashTimer = 0.08;
-    this.shotsHit++;
-    this.damageDealt += dmg;
-
-    if (enemy.hp <= 0) {
-      enemy.alive = false;
-      enemy.koTimer = 0.42;
-      enemy.telegraphLaser.visible = false;
-      this.eliminations++;
-      this.roundElims++;
-      if (headshot) this.headshots++;
-      this.score += headshot ? 150 : 100;
-      this.economy.credits = Math.min(16000, this.economy.credits + 300);
-      this.hitmarkerType = 'kill';
-      this.hitmarkerTimer = 0.28;
-      this.hitstopTimer = headshot ? 0.055 : 0.035; // Tactile sim hitstop on elimination
-      this.audio.playHitmarker(headshot, true);
-      this.spawnParticles(enemy.x, enemy.y + 1.2, enemy.z, 20, headshot ? 0xf59e0b : 0xef4444, 7);
-
-      const mk = evaluateMultiKill(this.multiKillStreak, this.timeSinceLastKill);
-      this.multiKillStreak = mk.streakCount;
-      this.timeSinceLastKill = 0;
-      if (mk.tier !== 'none') {
-        this.score += mk.bonusScore;
-        this.multiKillTier = mk.tier;
-        this.multiKillTimer = 2.6;
-        this.audio.playMultiKillSting(mk.tier);
-      }
-
-      if (this.operatorId === 'kursad') {
-        this.kursadReloadBuffTimer = 3.0; // Passive: +18% reload speed for 3s after kill
-      }
-
-      this.killFeed.unshift({
-        id: this.killFeedSeq++,
-        killer: OPERATORS[this.operatorId].id.toUpperCase(),
-        victim: enemy.callsign,
-        weaponKey: WEAPONS[weaponId].nameKey,
-        headshot,
-        isPlayerKiller: true,
-        timestamp: performance.now(),
-      });
-      if (this.killFeed.length > 4) this.killFeed.pop();
-
-      if (this.mode === 'raid_6v6') {
-        this.playerScore++;
-        enemy.respawnTimer = 4.5;
-        if (this.playerScore >= GAME_MODES.raid_6v6.targetScore) {
-          this.triggerMatchEnd(true);
-        }
-      } else if (this.mode === 'steppe_br') {
-        this.playerScore++;
-        const remaining = this.enemies.filter((e) => e.alive).length;
-        if (remaining === 0) {
-          this.triggerMatchEnd(true);
-        }
-      } else if (this.mode === 'otuken_5v5') {
-        const remaining = this.enemies.filter((e) => e.alive).length;
-        if (remaining === 0) {
-          this.finishOtukenRound(true, this.bombPlanted);
-        }
-      }
-    } else {
-      this.hitmarkerType = headshot ? 'head' : 'body';
-      this.hitmarkerTimer = 0.18;
-      this.audio.playHitmarker(headshot, false);
-      // Taking fire alerts the target immediately and triggers tactical cover retreat
-      enemy.alertLevel = 1;
-      enemy.investigateX = this.px;
-      enemy.investigateZ = this.pz;
-      if (this.arena && enemy.hp < enemy.maxHp * 0.78 && enemy.state !== 'taking_cover' && enemy.state !== 'in_cover') {
-        const occupied = this.enemies
-          .filter((other) => other.alive && other.id !== enemy.id && other.hasCover)
-          .map((other) => ({ x: other.coverX, z: other.coverZ }));
-        const spot = findBestCoverSpot({
-          enemyX: enemy.x,
-          enemyZ: enemy.z,
-          threatX: this.px,
-          threatZ: this.pz,
-          colliders: this.arena.colliders,
-          arenaBound: this.arena.arenaBound,
-          occupiedSpots: occupied,
-        });
-        if (spot) {
-          enemy.coverX = spot.x;
-          enemy.coverZ = spot.z;
-          enemy.peekX = spot.peekX;
-          enemy.peekZ = spot.peekZ;
-          enemy.hasCover = true;
-          enemy.state = 'taking_cover';
-          enemy.telegraphLaser.visible = false;
-        }
-      }
-    }
+    applyDamageToEnemy(this.combatContext, enemy, dmg, headshot, weaponId);
   }
 
   private applyDamageToPlayer(
@@ -2697,81 +2427,11 @@ export class SentinelsEngine {
     attackerX?: number,
     attackerZ?: number
   ): void {
-    if (this.pendingOutcome || this.phase !== 'playing') return;
-    if (attackerX !== undefined && attackerZ !== undefined) {
-      this.lastDamageAttackerX = attackerX;
-      this.lastDamageAttackerZ = attackerZ;
-      this.damageDirAlpha = 1.0;
-    }
-    let dmg = amount;
-    if (isExplosive && this.operatorId === 'tugrul') {
-      dmg *= 0.8; // Passive: -20% explosive damage
-    }
-    // Tugrul active ballistic shield absorbs incoming frontal fire!
-    if (this.operatorId === 'tugrul' && this.abilityState === 'active' && this.shieldHp > 0) {
-      const absorbed = Math.min(this.shieldHp, dmg);
-      this.shieldHp -= absorbed;
-      dmg -= absorbed;
-      if (this.shieldHp <= 0 && this.shieldMesh) {
-        this.shieldMesh.visible = false;
-      }
-    }
-
-    if (dmg <= 0) return;
-
-    // Armor absorbs 55% of damage until depleted
-    const prevArmor = this.armor;
-    if (this.armor > 0) {
-      const armorDmg = Math.min(this.armor, dmg * 0.55);
-      this.armor = Math.max(0, this.armor - armorDmg);
-      dmg -= armorDmg;
-    }
-    const armorBroken = prevArmor > 0 && this.armor <= 0;
-
-    this.hp = Math.max(0, this.hp - dmg);
-    this.damageFlash = 0.65;
-    this.suppression = Math.min(1, this.suppression + (isExplosive ? 0.45 : 0.28));
-    this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.25);
-    this.dynamicChromaticKick = Math.min(0.18, this.dynamicChromaticKick + 0.11);
-    triggerBodycamShotImpulse(this.bodycam, 1.35, Math.random() > 0.5 ? 1 : -1);
-    this.audio.playDamageTaken(armorBroken);
-
-    if (this.hp <= 0) {
-      if (this.mode === 'otuken_5v5') {
-        this.finishOtukenRound(false, false);
-      } else if (this.mode === 'raid_6v6') {
-        this.enemyScore++;
-        if (this.enemyScore >= GAME_MODES.raid_6v6.targetScore) {
-          this.triggerMatchEnd(false);
-        } else {
-          // Respawn via Dynamic Spawn-Flip (>= 22m safe distance)
-          this.respawnPlayerSafe();
-        }
-      } else {
-        this.triggerMatchEnd(false);
-      }
-    }
-    this.pushHudSnapshot();
+    applyDamageToPlayer(this.combatContext, amount, isExplosive, attackerX, attackerZ);
   }
 
   private respawnPlayerSafe(): void {
-    if (!this.arena) return;
-    const candidates = [
-      { x: 0, z: 26 },
-      { x: 0, z: -26 },
-      { x: -24, z: 20 },
-      { x: 24, z: 20 },
-      { x: -24, z: -20 },
-      { x: 24, z: -20 },
-    ];
-    const hostiles = this.enemies.filter((e) => e.alive).map((e) => ({ x: e.x, z: e.z }));
-    const chosen = selectSafeSpawn(candidates, hostiles);
-    this.px = chosen.x;
-    this.pz = chosen.z;
-    this.py = 0;
-    this.hp = this.maxHp;
-    this.armor = this.maxArmor;
-    this.audio.playAbility(340, 600);
+    respawnPlayerSafe(this.combatContext);
   }
 
   private finishOtukenRound(playerWon: boolean, objBonus: boolean): void {
@@ -3647,45 +3307,15 @@ export class SentinelsEngine {
   }
 
   private updateProjectiles(dt: number): void {
-    for (const p of this.projectiles) {
-      if (!p.active) continue;
-      p.life -= dt;
-      if (p.life <= 0) {
-        p.active = false;
-        p.mesh.visible = false;
-        continue;
-      }
-      // Realistic gravity bullet drop
-      p.vel.y -= 9.81 * dt;
-      p.pos.addScaledVector(p.vel, dt);
-      p.mesh.position.copy(p.pos);
+    updateProjectiles(this.combatContext, dt);
+  }
 
-      if (p.pos.y <= 0 || this.collidesPoint(p.pos.x, p.pos.z, 0.1)) {
-        this.spawnParticles(p.pos.x, Math.max(0.1, p.pos.y), p.pos.z, 5, 0xd4c3a3, 4);
-        p.active = false;
-        p.mesh.visible = false;
-        continue;
-      }
-
-      if (p.fromPlayer) {
-        for (const e of this.enemies) {
-          if (!e.alive) continue;
-          const distXZ = Math.hypot(p.pos.x - e.x, p.pos.z - e.z);
-          if (distXZ < 0.65 && p.pos.y >= e.y && p.pos.y <= e.y + 1.85) {
-            const isHead = p.pos.y > e.y + 1.38;
-            this.applyDamageToEnemy(
-              e,
-              Math.round(p.damage * (isHead ? p.headshotMult : 1)),
-              isHead,
-              this.getActiveWeaponId()
-            );
-            p.active = false;
-            p.mesh.visible = false;
-            break;
-          }
-        }
-      }
-    }
+  /**
+   * Structural view of this engine for the extracted combat module. Same rationale as
+   * the other context getters.
+   */
+  private get combatContext(): CombatContext {
+    return this as unknown as CombatContext;
   }
 
   private updateSmokesAndParticles(dt: number): void {
