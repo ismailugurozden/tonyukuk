@@ -1,0 +1,6 @@
+{
+  "name": "Tonyukuk'un Fedaileri — Sentinels of Tonyukuk",
+  "description": "2038 Eurasian Neo-Göktürk 3D tactical shooter featuring 4 game modes, 6 specialist operators, 5-slot Gunsmith, hybrid ballistics, volumetric smoke, and full TR/EN localization.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
