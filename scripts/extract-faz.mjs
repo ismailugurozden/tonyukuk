@@ -248,7 +248,7 @@ for (const m of [...usedMembers].sort()) {
         /([A-Za-z0-9_$]+)\s*=\s*(true|false)\b/g,
         (_m, n) => `${n}?: boolean`
       )
-      .replace(/([A-Za-z0-9_$]+)\s*=\s*(-?\d+(?:\.\d+)?)\b/g, (_m, n) => `${n}?: number`)
+      .replace(/([A-Za-z0-9_$]+)\s*=\s*(-?0x[0-9a-fA-F]+|-?\d+(?:\.\d+)?)\b/g, (_m, n) => `${n}?: number`)
       .replace(/([A-Za-z0-9_$]+)\s*=\s*'([^']*)'/g, (_m, n) => `${n}?: string`);
     ifaceLines.push('  ' + signature + ';');
   } else if (info.kind === 'getter') {

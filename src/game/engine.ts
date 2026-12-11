@@ -257,6 +257,8 @@ import {
   pushHudSnapshot,
   type HudSnapshotContext,
 } from './hudSnapshot';
+import { updateTurret, type TurretContext } from './turretRuntime';
+import { updateWeaponsAndAbility, type WeaponsTickContext } from './weaponsTick';
 
 export type { EngineCallbacks, GraphicsQuality, GraphicsSettings } from './engineTypes';
 
@@ -1498,107 +1500,7 @@ export class SentinelsEngine {
   }
 
   private updateWeaponsAndAbility(dt: number): void {
-    if (this.fireCooldown > 0) this.fireCooldown -= dt;
-    if (this.kursadReloadBuffTimer > 0) this.kursadReloadBuffTimer -= dt;
-    if (this.uavTimer > 0) this.uavTimer = Math.max(0, this.uavTimer - dt);
-
-    // Selective fire execution (queued 3-round burst OR full-auto trigger hold)
-    const wId = this.getActiveWeaponId();
-    if (this.burstRemaining > 0 && this.fireCooldown <= 0 && !this.reloading && !this.buyMenuOpen) {
-      this.burstRemaining--;
-      this.tryFireWeapon(false);
-    } else if (
-      this.mouseFireHeld &&
-      this.getActiveFireMode() === 'auto' &&
-      WEAPONS[wId].automatic &&
-      !this.buyMenuOpen
-    ) {
-      this.tryFireWeapon(false);
-    }
-
-    // ADS Breath-Hold stabilization (Shift while aiming down sights)
-    const wantsHoldBreath = this.heldKeys.has('ShiftLeft') || this.heldKeys.has('ShiftRight');
-    const breathCue = stepBreathHold(this.breathHold, dt, wantsHoldBreath, this.mouseAdsHeld);
-    if (breathCue) {
-      this.audio.playBreathCue(breathCue);
-    }
-
-    // Physical barrel thermal cooling + TSL blackbody emissive uniform sync
-    this.barrelHeat = stepBarrelHeat(this.barrelHeat, dt);
-    if (this.viewmodelObj?.barrelHeatUniform) {
-      this.viewmodelObj.barrelHeatUniform.value = this.barrelHeat;
-    }
-
-    // Reciprocating brass bolt carrier & charging handle spring return
-    this.boltBlowback = THREE.MathUtils.damp(this.boltBlowback, 0, 26, dt);
-    if (this.viewmodelObj?.boltMesh) {
-      this.viewmodelObj.boltMesh.position.z =
-        this.viewmodelObj.boltBaseZ + this.boltBlowback * 0.055;
-    }
-    if (this.viewmodelObj?.chargingHandle) {
-      this.viewmodelObj.chargingHandle.position.z =
-        this.viewmodelObj.chargingBaseZ + this.boltBlowback * 0.045;
-    }
-
-    // Recoil recovery & spray index reset
-    if (this.sprayResetTimer > 0) {
-      this.sprayResetTimer -= dt;
-      if (this.sprayResetTimer <= 0) this.shotIndexInSpray = 0;
-    }
-    this.recoilPitch = THREE.MathUtils.damp(this.recoilPitch, 0, 10, dt);
-    this.recoilYaw = THREE.MathUtils.damp(this.recoilYaw, 0, 10, dt);
-    this.recoilKickZ = THREE.MathUtils.damp(this.recoilKickZ, 0, 16, dt);
-
-    // Reload completion
-    if (this.reloading) {
-      this.reloadTimer -= dt;
-      if (this.reloadTimer <= 0) {
-        this.reloading = false;
-        const stats = this.getWeaponStats(wId);
-        const pool = this.ammoByWeapon[wId];
-        const needed = stats.magSize - pool.mag;
-        const load = Math.min(needed, pool.reserve);
-        pool.mag += load;
-        pool.reserve -= load;
-        this.pushHudSnapshot();
-      }
-    }
-
-    // Armor Plate equip channel (Almila +25% faster passive)
-    if (this.plateTimer > 0) {
-      this.plateTimer -= dt;
-      if (this.plateTimer <= 0) {
-        this.plateTimer = 0;
-        if (this.platesCount > 0 && this.armor < this.maxArmor) {
-          this.platesCount--;
-          this.armor = Math.min(this.maxArmor, this.armor + 35);
-          this.audio.playAbility(520, 740);
-          this.pushHudSnapshot();
-        }
-      }
-    }
-
-    // Operator Ability state machine
-    const op = OPERATORS[this.operatorId];
-    if (this.abilityState === 'active') {
-      this.abilityTimer -= dt;
-      if (this.operatorId === 'almila') {
-        this.hp = Math.min(this.maxHp, this.hp + 8 * dt);
-      }
-      if (this.abilityTimer <= 0) {
-        this.abilityState = 'cooldown';
-        this.abilityTimer = op.cooldownSec;
-        if (this.shieldMesh) this.shieldMesh.visible = false;
-        this.pushHudSnapshot();
-      }
-    } else if (this.abilityState === 'cooldown') {
-      this.abilityTimer -= dt;
-      if (this.abilityTimer <= 0) {
-        this.abilityState = 'ready';
-        this.abilityTimer = 0;
-        this.pushHudSnapshot();
-      }
-    }
+    updateWeaponsAndAbility(this.weaponsTickContext, dt);
   }
 
   private getNearInteractable() {
@@ -1632,49 +1534,7 @@ export class SentinelsEngine {
   }
 
   private updateTurret(dt: number): void {
-    if (!this.activeTurret) return;
-    this.activeTurret.life -= dt;
-    if (this.activeTurret.life <= 0 || this.activeTurret.hp <= 0) {
-      this.scene.remove(this.activeTurret.root);
-      this.disposeObject3D(this.activeTurret.root);
-      this.activeTurret = null;
-      return;
-    }
-
-    // Find nearest living enemy within 26m
-    let nearest: EnemyActor | null = null;
-    let bestD = 26;
-    for (const e of this.enemies) {
-      if (!e.alive) continue;
-      const d = Math.hypot(e.x - this.activeTurret.x, e.z - this.activeTurret.z);
-      if (d < bestD) {
-        bestD = d;
-        nearest = e;
-      }
-    }
-
-    if (nearest) {
-      const targetYaw = Math.atan2(nearest.x - this.activeTurret.x, nearest.z - this.activeTurret.z);
-      this.activeTurret.headPivot.rotation.y = targetYaw;
-      this.activeTurret.fireCooldown -= dt;
-      if (this.activeTurret.fireCooldown <= 0) {
-        this.activeTurret.fireCooldown = 0.32;
-        _v1.set(this.activeTurret.x, this.activeTurret.y + 0.9, this.activeTurret.z);
-        _v2.set(nearest.x, nearest.y + 1.15, nearest.z);
-        this.spawnTracer(_v1, _v2, 0x2dd4bf);
-        this.audio.playSpatialGunshot(
-          'kirgiz9',
-          true,
-          this.activeTurret.x - this.px,
-          this.activeTurret.z - this.pz,
-          this.yaw,
-          this.activeTurret.y + 0.9 - (this.py + 1.35)
-        );
-        this.applyDamageToEnemy(nearest, 14, false, 'mpt76x');
-      }
-    } else {
-      this.activeTurret.headPivot.rotation.y += dt * 0.9;
-    }
+    updateTurret(this.turretContext, dt);
   }
 
   private updateProjectiles(dt: number): void {
@@ -1930,5 +1790,21 @@ export class SentinelsEngine {
    */
   private get hudContext(): HudSnapshotContext {
     return this as unknown as HudSnapshotContext;
+  }
+
+  /**
+   * Structural view of this engine for the extracted module. Same rationale as the
+   * other context getters: a single documented narrowing keeps encapsulation intact.
+   */
+  private get turretContext(): TurretContext {
+    return this as unknown as TurretContext;
+  }
+
+  /**
+   * Structural view of this engine for the extracted module. Same rationale as the
+   * other context getters: a single documented narrowing keeps encapsulation intact.
+   */
+  private get weaponsTickContext(): WeaponsTickContext {
+    return this as unknown as WeaponsTickContext;
   }
 }
