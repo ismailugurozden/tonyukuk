@@ -1,0 +1,55 @@
+{
+  "targets": [
+    "initRendererAsync",
+    "handleDeviceLost",
+    "recoverFromDeviceLoss",
+    "initPostProcessing",
+    "rebuildDynamicSkyEnvironment",
+    "renderFrame",
+    "afterDraw"
+  ],
+  "shimPlan": [
+    {
+      "name": "initRendererAsync",
+      "sig": "(w: number, h: number): Promise<void> {",
+      "lines": 701,
+      "removed": 67
+    },
+    {
+      "name": "handleDeviceLost",
+      "sig": "(api: string, message: string): void {",
+      "lines": 776,
+      "removed": 22
+    },
+    {
+      "name": "recoverFromDeviceLoss",
+      "sig": "(attempt: number): Promise<void> {",
+      "lines": 799,
+      "removed": 57
+    },
+    {
+      "name": "initPostProcessing",
+      "sig": "(): void {",
+      "lines": 857,
+      "removed": 53
+    },
+    {
+      "name": "rebuildDynamicSkyEnvironment",
+      "sig": "(sc: ArenaSkyConfig, sunDir: THREE.Vector3): void {",
+      "lines": 911,
+      "removed": 54
+    },
+    {
+      "name": "renderFrame",
+      "sig": "(): void {",
+      "lines": 966,
+      "removed": 12
+    },
+    {
+      "name": "afterDraw",
+      "sig": "(cb: () => void): void {",
+      "lines": 1372,
+      "removed": 36
+    }
+  ]
+}

@@ -62,7 +62,10 @@ function paramNames(sig) {
 const jobs = [];
 for (const t of targets) {
   const start = lines.findIndex(
-    (l, i) => i > classIdx && i < classEnd && new RegExp(`^  (private|public|protected) ${t}\\(`).test(l)
+    (l, i) =>
+      i > classIdx &&
+      i < classEnd &&
+      new RegExp(`^  (private|public|protected) (?:async )?${t}\\(`).test(l)
   );
   if (start < 0) { console.error('missing ' + t); process.exit(1); }
 

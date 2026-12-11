@@ -267,6 +267,16 @@ import {
   disposeObject3D,
   type EngineTeardownContext,
 } from './engineTeardown';
+import {
+  afterDraw,
+  handleDeviceLost,
+  initPostProcessing,
+  initRendererAsync,
+  rebuildDynamicSkyEnvironment,
+  recoverFromDeviceLoss,
+  renderFrame,
+  type RenderPipelineContext,
+} from './renderPipeline';
 
 export type { EngineCallbacks, GraphicsQuality, GraphicsSettings } from './engineTypes';
 
@@ -700,71 +710,7 @@ export class SentinelsEngine {
   }
 
   private async initRendererAsync(w: number, h: number): Promise<void> {
-    try {
-      await this.renderer.init();
-    } catch {
-      if (this.disposed) return;
-      // Guaranteed WebGL2 backend fallback if WebGPU adapter/device init fails
-      try {
-        this.renderer.dispose();
-      } catch {
-        // Ignore partial-init dispose errors
-      }
-      this.renderer = new THREE.WebGPURenderer({
-        forceWebGL: true,
-        antialias: !this.isSoftwareGl,
-        powerPreference: 'high-performance',
-      });
-      this.configureRenderer(w, h);
-      try {
-        await this.renderer.init();
-      } catch {
-        return;
-      }
-    }
-
-    if (this.disposed) {
-      try {
-        this.renderer.dispose();
-      } catch {
-        // Ignore
-      }
-      return;
-    }
-
-    this.rendererReady = true;
-    this.deviceLost = false;
-
-    // Device-loss recovery: driver resets (TDR), GPU process crashes and WebGL context
-    // loss all funnel through here. Without this hook three.js only logs an error and
-    // freezes the frame loop, leaving the player stuck on a static screen forever.
-    this.renderer.onDeviceLost = (info) => {
-      this.handleDeviceLost(info.api, info.message);
-    };
-
-    // Build TSL Post-Processing Pipeline (GPU only; software fallback renders directly)
-    this.initPostProcessing();
-
-    // Bake Dynamic Sky + Ground Hemisphere PMREM Global Illumination for active arena
-    if (this.currentSkyConfig) {
-      this.renderer.toneMappingExposure = this.currentSkyConfig.exposure;
-      this.rebuildDynamicSkyEnvironment(this.currentSkyConfig, this.currentSunDir);
-    }
-
-    // Async shader pre-warm on hardware GPU to prevent first-frame compilation stutter
-    if (!this.isSoftwareGl) {
-      try {
-        await this.renderer.compileAsync(this.scene, this.camera);
-      } catch {
-        // Non-fatal; shaders compile lazily on first draw
-      }
-    }
-
-    if (this.disposed) return;
-
-    this.lastTimeMs = performance.now();
-    this.renderFrame();
-    this.scheduleNextFrame();
+    return initRendererAsync(this.renderContext, w, h);
   }
 
   /**
@@ -775,206 +721,23 @@ export class SentinelsEngine {
    * than hot-looping a dead device. Callbacks fire so the UI can explain the state.
    */
   private handleDeviceLost(api: string, message: string): void {
-    if (this.disposed || this.deviceLost) return;
-    this.deviceLost = true;
-    this.rendererReady = false;
-    cancelAnimationFrame(this.frameId);
-    clearTimeout(this.frameId);
-    this.deviceRecoveryAttempts++;
-    console.warn(`[SentinelsEngine] GPU device lost via ${api}: ${message}`);
-
-    if (this.deviceRecoveryAttempts > this.maxDeviceRecoveryAttempts) {
-      console.error(
-        '[SentinelsEngine] GPU device lost repeatedly; rendering parked. A page reload is required.'
-      );
-      return;
-    }
-
-    // Give the browser/GPU process a beat to settle before rebuilding the backend.
-    const attempt = this.deviceRecoveryAttempts;
-    window.setTimeout(() => {
-      void this.recoverFromDeviceLoss(attempt);
-    }, 1200 * attempt);
+    handleDeviceLost(this.renderContext, api, message);
   }
 
   private async recoverFromDeviceLoss(attempt: number): Promise<void> {
-    if (this.disposed || attempt !== this.deviceRecoveryAttempts) return;
-    try {
-      const w = Math.max(320, this.container.clientWidth || window.innerWidth);
-      const h = Math.max(240, this.container.clientHeight || window.innerHeight);
-      try {
-        this.renderer.dispose();
-      } catch {
-        // Partially-lost backend may throw on dispose; continue regardless.
-      }
-      this.renderer = new THREE.WebGPURenderer({
-        antialias: !this.isSoftwareGl,
-        powerPreference: 'high-performance',
-      });
-      this.configureRenderer(w, h);
-      await this.renderer.init();
-      if (this.disposed) {
-        this.renderer.dispose();
-        return;
-      }
-      this.rendererReady = true;
-      this.deviceLost = false;
-      this.renderer.onDeviceLost = (info) => {
-        this.handleDeviceLost(info.api, info.message);
-      };
-      this.initPostProcessing();
-      if (this.currentSkyConfig) {
-        this.renderer.toneMappingExposure = this.currentSkyConfig.exposure;
-        this.rebuildDynamicSkyEnvironment(this.currentSkyConfig, this.currentSunDir);
-      }
-      // Shaders must recompile against the fresh backend before the loop resumes,
-      // otherwise the first gameplay frame after recovery hitches hard.
-      try {
-        await this.renderer.compileAsync(this.scene, this.camera);
-      } catch {
-        // Lazy compilation is acceptable.
-      }
-      if (this.disposed || this.deviceLost) return;
-      this.lastTimeMs = performance.now();
-      this.renderFrame();
-      this.scheduleNextFrame();
-      console.info(`[SentinelsEngine] GPU backend recovered (attempt ${attempt}).`);
-    } catch (err) {
-      console.error('[SentinelsEngine] GPU recovery attempt failed:', err);
-      this.rendererReady = false;
-      this.deviceLost = true;
-      if (attempt < this.maxDeviceRecoveryAttempts && !this.disposed) {
-        // Advance the shared counter so the guard in the retry matches, then back off again.
-        this.deviceRecoveryAttempts = attempt + 1;
-        window.setTimeout(() => {
-          void this.recoverFromDeviceLoss(attempt + 1);
-        }, 1500 * attempt);
-      } else {
-        console.error('[SentinelsEngine] GPU recovery exhausted. A page reload is required.');
-      }
-    }
+    return recoverFromDeviceLoss(this.renderContext, attempt);
   }
 
   private initPostProcessing(): void {
-    if (this.isSoftwareGl || !this.rendererReady) return;
-    // Rebuild path (device-loss recovery) must not leak the previous pipeline.
-    this.renderPipeline?.dispose();
-    this.renderPipeline = null;
-    const pipeline = new THREE.RenderPipeline(this.renderer);
-
-    const scenePass = pass(this.scene, this.camera);
-    scenePass.setMRT(
-      mrt({
-        output,
-        normal: normalView,
-      })
-    );
-
-    const scenePassColor = scenePass.getTextureNode('output');
-    const scenePassNormal = scenePass.getTextureNode('normal');
-    const scenePassDepth = scenePass.getTextureNode('depth');
-
-    // Screen-space Contact Ambient Occlusion (GTAO)
-    const aoPass = ao(scenePassDepth, scenePassNormal, this.camera);
-    aoPass.resolutionScale = 0.5;
-    aoPass.radius.value = 0.65;
-    aoPass.scale.value = 1.1;
-    aoPass.samples.value = 8;
-
-    const aoFactor = mix(float(1.0), aoPass.getTextureNode().r, this.ppAoStrength);
-    const occludedColor = vec4(scenePassColor.rgb.mul(aoFactor), scenePassColor.a);
-
-    // Subtle cinematic HDR Bloom — fed by the AO-occluded color so emissive/parallax
-    // highlights can no longer bleed through contact shadow creases (the pre-fix chain
-    // bloomed the raw scene color and effectively cancelled out the GTAO darkening).
-    const bloomPass = bloom(occludedColor, 0.22, 0.42, 0.92);
-    const withBloom = occludedColor.add(bloomPass.mul(this.ppBloomMix));
-
-    // Optical lens Chromatic Aberration (subtle edge fringe).
-    const aberrated = toVec4Node(
-      chromaticAberration(withBloom, this.ppChromaticStrength, vec2(0.5, 0.5), float(1.0))
-    );
-
-    // Restrained optical lens Vignette falloff + pure TSL Bodycam ISO film grain
-    const centered = screenUV.sub(0.5);
-    const r2 = dot(centered, centered);
-    const vig = clamp(float(1.0).sub(r2.mul(this.ppVignetteStrength)), 0.72, 1.0);
-
-    // Pure TSL procedural film grain (animated optical sensor micro-texture, zero GLSL)
-    const grainSeed = dot(screenUV.add(vec2(this.ppGrainTime, this.ppGrainTime.mul(0.73))), vec2(12.9898, 78.233));
-    const grainNoise = fract(sin(grainSeed).mul(43758.5453)).sub(0.5).mul(this.ppGrainStrength);
-    const graded = clamp(aberrated.rgb.mul(vig).add(vec3(grainNoise, grainNoise, grainNoise)), 0.0, 4.0);
-
-    pipeline.outputNode = vec4(graded, float(1.0));
-    this.renderPipeline = pipeline;
+    initPostProcessing(this.renderContext);
   }
 
   private rebuildDynamicSkyEnvironment(sc: ArenaSkyConfig, sunDir: THREE.Vector3): void {
-    if (!this.rendererReady) return;
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    let nextEnv: THREE.Texture;
-
-    if (sc.useSky) {
-      const envScene = new THREE.Scene();
-      const envSky = new SkyMesh();
-      envSky.scale.setScalar(200);
-      envSky.turbidity.value = sc.turbidity;
-      envSky.rayleigh.value = sc.rayleigh;
-      envSky.mieCoefficient.value = sc.mieCoefficient;
-      envSky.mieDirectionalG.value = sc.mieDirectionalG;
-      envSky.sunPosition.value.copy(sunDir);
-      envSky.showSunDisc.value = false; // Prevent sun-disc specular artifacts in PMREM
-      envSky.cloudCoverage.value = 0.24;
-      envSky.cloudDensity.value = 0.28;
-      envScene.add(envSky);
-
-      // Lower ground hemisphere bounce dome for authentic sky-to-ground GI color bleed
-      const groundGeo = new THREE.SphereGeometry(
-        100,
-        16,
-        8,
-        0,
-        Math.PI * 2,
-        Math.PI * 0.5,
-        Math.PI * 0.5
-      );
-      const groundMat = new THREE.MeshBasicNodeMaterial({
-        color: sc.hemiGroundColor,
-        side: THREE.BackSide,
-      });
-      const groundDome = new THREE.Mesh(groundGeo, groundMat);
-      envScene.add(groundDome);
-
-      nextEnv = pmrem.fromScene(envScene, 0.04).texture;
-      groundGeo.dispose();
-      groundMat.dispose();
-      envSky.geometry.dispose();
-      (envSky.material as THREE.Material).dispose();
-    } else {
-      const room = new RoomEnvironment();
-      nextEnv = pmrem.fromScene(room, 0.04).texture;
-      room.dispose();
-    }
-
-    pmrem.dispose();
-    if (this.envTexture) {
-      this.envTexture.dispose();
-    }
-    this.envTexture = nextEnv;
-    this.scene.environment = nextEnv;
+    rebuildDynamicSkyEnvironment(this.renderContext, sc, sunDir);
   }
 
   private renderFrame(): void {
-    if (!this.rendererReady || this.disposed || this.deviceLost) return;
-    if (
-      !this.isSoftwareGl &&
-      this.renderPipeline &&
-      this.graphicsSettings.quality !== 'balanced'
-    ) {
-      this.renderPipeline.render();
-    } else {
-      this.renderer.render(this.scene, this.camera);
-    }
+    renderFrame(this.renderContext);
   }
 
   private initPools(): void {
@@ -1371,40 +1134,7 @@ export class SentinelsEngine {
 
   // --- Render Loop with Safe Software-WebGL / WebGPU afterDraw Pacing ---
   private afterDraw(cb: () => void): void {
-    const backend = this.renderer.backend as
-      | { gl?: WebGL2RenderingContext; device?: { queue?: { onSubmittedWorkDone?: () => Promise<void> } } }
-      | undefined;
-    const gl = backend?.gl;
-    if (gl && typeof gl.fenceSync === 'function') {
-      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      gl.flush();
-      const poll = () => {
-        if (this.disposed) return;
-        const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
-        if (state === gl.UNSIGNALED) {
-          this.frameId = window.setTimeout(poll, 5);
-        } else {
-          if (sync) gl.deleteSync(sync);
-          this.frameId = window.setTimeout(cb, 80);
-        }
-      };
-      this.frameId = window.setTimeout(poll, 5);
-    } else if (backend?.device?.queue?.onSubmittedWorkDone) {
-      backend.device.queue
-        .onSubmittedWorkDone()
-        .then(() => {
-          if (!this.disposed) {
-            this.frameId = window.setTimeout(cb, 80);
-          }
-        })
-        .catch(() => {
-          if (!this.disposed) {
-            this.frameId = window.setTimeout(cb, 80);
-          }
-        });
-    } else {
-      this.frameId = window.setTimeout(cb, 80);
-    }
+    afterDraw(this.renderContext, cb);
   }
 
   private scheduleNextFrame(): void {
@@ -1509,5 +1239,13 @@ export class SentinelsEngine {
    */
   private get teardownContext(): EngineTeardownContext {
     return this as unknown as EngineTeardownContext;
+  }
+
+  /**
+   * Structural view of this engine for the extracted module. Same rationale as the
+   * other context getters: a single documented narrowing keeps encapsulation intact.
+   */
+  private get renderContext(): RenderPipelineContext {
+    return this as unknown as RenderPipelineContext;
   }
 }
