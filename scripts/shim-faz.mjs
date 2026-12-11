@@ -95,11 +95,13 @@ for (const t of targets) {
 
   const declHead = sigText.slice(0, sigText.indexOf('{')).trimEnd();
   const args = paramNames(declHead);
-  const call = args.length
-    ? `${t}(this.${ctxField}, ${args.join(', ')});`
-    : `${t}(this.${ctxField});`;
-
-  jobs.push({ name: t, start, end, text: [`${declHead} {`, `    ${call}`, '  }'] });
+  const callExpr = args.length
+    ? `${t}(this.${ctxField}, ${args.join(', ')})`
+    : `${t}(this.${ctxField})`;
+  // Value-returning methods (`: T {`) need the delegate result forwarded.
+  const returnsValue = /\)\s*:\s*(?!void\b|undefined\b)[A-Za-z_$][\w$.<>[\]| ]*\s*$/.test(declHead);
+  const body = returnsValue ? `    return ${callExpr};` : `    ${callExpr};`;
+  jobs.push({ name: t, start, end, text: [`${declHead} {`, body, '  }'] });
 }
 
 const lastStart = Math.max(...jobs.map((j) => j.start));

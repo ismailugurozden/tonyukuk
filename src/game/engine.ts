@@ -200,6 +200,17 @@ import {
   updateLaserSight,
   type AbilitiesContext,
 } from './operatorAbilities';
+import {
+  cycleActiveFireMode,
+  getActiveFireMode,
+  getActiveWeaponId,
+  getWeaponStats,
+  rebuildViewmodel,
+  startReload,
+  switchSlot,
+  tryFireWeapon,
+  type WeaponsContext,
+} from './weaponsRuntime';
 
 export type { EngineCallbacks, GraphicsQuality, GraphicsSettings } from './engineTypes';
 
@@ -1004,12 +1015,7 @@ export class SentinelsEngine {
   }
 
   private getWeaponStats(wId: WeaponId): ComputedWeaponStats {
-    let cached = this.cachedWeaponStats.get(wId);
-    if (!cached) {
-      cached = computeWeaponStats(wId, this.loadouts[wId]);
-      this.cachedWeaponStats.set(wId, cached);
-    }
-    return cached;
+    return getWeaponStats(this.weaponsContext, wId);
   }
 
   private disposeObject3D(root: THREE.Object3D): void {
@@ -1621,20 +1627,11 @@ export class SentinelsEngine {
   }
 
   private getActiveWeaponId(): WeaponId {
-    if (this.activeSlot === 1) return this.primaryWeaponId;
-    if (this.activeSlot === 2) return 'sarsilmaz9x';
-    return 'kama';
+    return getActiveWeaponId(this.weaponsContext);
   }
 
   private rebuildViewmodel(): void {
-    if (this.viewmodelObj) {
-      this.weaponMount.remove(this.viewmodelObj.root);
-      this.disposeObject3D(this.viewmodelObj.root);
-      this.viewmodelObj = null;
-    }
-    const wId = this.getActiveWeaponId();
-    this.viewmodelObj = buildWeaponViewmodel(wId, this.loadouts[wId], this.mats);
-    this.weaponMount.add(this.viewmodelObj.root);
+    rebuildViewmodel(this.weaponsContext);
   }
 
   // --- Input Binding ---
@@ -1691,58 +1688,19 @@ export class SentinelsEngine {
 
   // --- Combat, Weapons & Abilities ---
   private switchSlot(slot: 1 | 2 | 3): void {
-    if (this.activeSlot === slot) return;
-    this.activeSlot = slot;
-    this.reloading = false;
-    this.shotIndexInSpray = 0;
-    this.inspectTimer = 0;
-    this.burstRemaining = 0;
-    this.barrelHeat = 0;
-    this.boltBlowback = 0;
-    this.rebuildViewmodel();
-    this.audio.playReload();
-    this.pushHudSnapshot();
+    switchSlot(this.weaponsContext, slot);
   }
 
   private getActiveFireMode(): FireMode {
-    const wId = this.getActiveWeaponId();
-    const supported = getSupportedFireModes(wId);
-    const saved = this.fireModeByWeapon[wId];
-    if (saved && supported.includes(saved)) return saved;
-    return supported[0];
+    return getActiveFireMode(this.weaponsContext);
   }
 
   private cycleActiveFireMode(): void {
-    const wId = this.getActiveWeaponId();
-    if (WEAPONS[wId].isMelee) return;
-    const current = this.getActiveFireMode();
-    const next = cycleFireMode(wId, current);
-    if (next === current) return;
-    this.fireModeByWeapon[wId] = next;
-    this.burstRemaining = 0;
-    this.audio.playSelectorClick();
-    this.pushHudSnapshot();
+    cycleActiveFireMode(this.weaponsContext);
   }
 
   private startReload(): void {
-    const wId = this.getActiveWeaponId();
-    const weapon = WEAPONS[wId];
-    if (weapon.isMelee || this.reloading) return;
-    const stats = this.getWeaponStats(wId);
-    const pool = this.ammoByWeapon[wId];
-    if (pool.mag >= stats.magSize || pool.reserve <= 0) return;
-
-    this.plateTimer = 0;
-    this.inspectTimer = 0;
-    this.burstRemaining = 0;
-    this.reloading = true;
-    let mult = 1.0;
-    if (this.operatorId === 'almila') mult *= 0.75; // +25% faster passive
-    if (this.operatorId === 'kursad' && this.kursadReloadBuffTimer > 0) mult *= 0.82; // +18% kill passive
-    this.reloadDuration = Math.max(0.6, stats.reloadTime * mult);
-    this.reloadTimer = this.reloadDuration;
-    this.audio.playReload(this.reloadDuration);
-    this.pushHudSnapshot();
+    startReload(this.weaponsContext);
   }
 
   private tryStartSlide(): void {
@@ -1790,232 +1748,7 @@ export class SentinelsEngine {
   }
 
   private tryFireWeapon(isTriggerPull = true): void {
-    if (this.fireCooldown > 0 || this.reloading || this.ziplineActive) return;
-    this.plateTimer = 0;
-    this.inspectTimer = 0;
-    const wId = this.getActiveWeaponId();
-    const weapon = WEAPONS[wId];
-    const stats = this.getWeaponStats(wId);
-    const pool = this.ammoByWeapon[wId];
-    const fireMode = this.getActiveFireMode();
-    const fmMods = getFireModeModifiers(fireMode);
-
-    // Firing cancels Tomris Optical Cloak
-    if (this.operatorId === 'tomris' && this.abilityState === 'active') {
-      this.abilityState = 'cooldown';
-      this.abilityTimer = OPERATORS.tomris.cooldownSec;
-    }
-
-    if (!weapon.isMelee) {
-      if (pool.mag <= 0) {
-        this.burstRemaining = 0;
-        if (pool.reserve > 0) {
-          this.startReload();
-        } else {
-          this.fireCooldown = 0.22;
-          this.audio.playEmptyClick();
-        }
-        return;
-      }
-      pool.mag--;
-    }
-
-    this.fireCooldown = 60 / (stats.rpm * fmMods.cadenceMult);
-    this.shotsFired++;
-    this.recoilKickZ = weapon.isMelee ? -0.14 : 0.085;
-    this.muzzleFlashTimer = 0.045;
-    this.audio.playGunshot(wId, stats.suppressed);
-
-    if (!weapon.isMelee) {
-      this.muzzlePointLight.intensity = stats.suppressed
-        ? 1.6
-        : weapon.id === 'bora338'
-        ? 6.2
-        : 4.4;
-      this.barrelHeat = Math.min(1, this.barrelHeat + getShotHeatDelta(wId));
-      this.boltBlowback = 1.0;
-      if (isTriggerPull && fireMode === 'burst') {
-        this.burstRemaining = fmMods.burstCount - 1;
-      }
-      if (pool.mag <= Math.ceil(stats.magSize * 0.25)) {
-        this.audio.playLowAmmoClick(pool.mag / Math.max(1, stats.magSize));
-      }
-    }
-
-    if (this.viewmodelObj && !weapon.isMelee) {
-      this.viewmodelObj.muzzleFlash.visible = true;
-      this.viewmodelObj.muzzleFlash.rotation.z = Math.random() * Math.PI * 2;
-    }
-
-    const moveSpeedRatio = Math.min(1, Math.hypot(this.vx, this.vz) / weapon.moveSpeed);
-    const recoil = computeShotRecoil({
-      weapon,
-      shotIndex: this.shotIndexInSpray,
-      recoilMult: stats.recoilMult * fmMods.recoilMult,
-      isAds: this.mouseAdsHeld,
-      isCrouching: this.isCrouching || this.slideTimer > 0,
-      moveSpeedRatio,
-      isAirborne: !this.grounded,
-    });
-    const effectiveSpread =
-      recoil.spreadRad *
-      fmMods.spreadMult *
-      computeLaserSpreadMultiplier(this.laserOn, this.mouseAdsHeld) *
-      (this.breathHold.holding ? 0.55 : 1.0);
-    this.shotIndexInSpray++;
-    this.sprayResetTimer = 0.34;
-    this.recoilPitch += recoil.pitchKick;
-    this.recoilYaw += recoil.yawKick;
-    this.cameraTrauma = Math.min(1, this.cameraTrauma + (weapon.id === 'bora338' ? 0.28 : 0.08));
-    triggerBodycamShotImpulse(
-      this.bodycam,
-      weapon.id === 'bora338' || weapon.id === 'turan12' ? 1.45 : 0.72,
-      recoil.yawKick >= 0 ? 1 : -1
-    );
-    this.dynamicChromaticKick = Math.min(
-      0.16,
-      this.dynamicChromaticKick + (weapon.id === 'bora338' ? 0.08 : 0.025)
-    );
-
-    if (!weapon.isMelee) {
-      this.ejectBrassShell();
-      // Fine hot propellant sparks emitted at barrel tip (never occluding center sightline)
-      this.camera.getWorldPosition(_v1);
-      this.camera.getWorldDirection(_dir);
-      _right.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
-      _v2
-        .copy(_v1)
-        .addScaledVector(_dir, 1.08)
-        .addScaledVector(_right, this.mouseAdsHeld ? 0.0 : 0.16);
-      _v2.y -= 0.13;
-      this.spawnParticles(_v2.x, _v2.y, _v2.z, 3, 0xfcd34d, 2.2, 0.16);
-      this.notifyEnemiesOfSound(
-        this.px,
-        this.pz,
-        stats.suppressed ? 'gunshot_suppressed' : 'gunshot_loud'
-      );
-    }
-
-    // Raycast from camera center with computed spread (handles multi-pellet shotgun too)
-    const enemyHitMeshes: THREE.Object3D[] = [];
-    for (const e of this.enemies) {
-      if (e.alive) {
-        enemyHitMeshes.push(e.headMesh, e.bodyMesh);
-      }
-    }
-    const worldMeshes = this.arena ? this.arena.shootableMeshes : [];
-
-    for (let p = 0; p < weapon.pellets; p++) {
-      const spreadX = (Math.random() - 0.5) * effectiveSpread * 2;
-      const spreadY = (Math.random() - 0.5) * effectiveSpread * 2;
-
-      this.camera.getWorldPosition(_v1);
-      this.camera.getWorldDirection(_dir);
-      _dir.x += spreadX;
-      _dir.y += spreadY;
-      _dir.normalize();
-
-      const maxDist = weapon.isMelee ? 2.6 : 160;
-      this.raycaster.set(_v1, _dir);
-      this.raycaster.far = maxDist;
-
-      const worldHits = this.raycaster.intersectObjects(worldMeshes, false);
-      const enemyHits = this.raycaster.intersectObjects(enemyHitMeshes, false);
-
-      let firstWallDist = worldHits.length > 0 ? worldHits[0].distance : maxDist;
-      let wallMat: WallbangMaterial | undefined =
-        worldHits.length > 0 ? (worldHits[0].object.userData.wallbang as WallbangMaterial) : undefined;
-
-      // Muzzle tracer start
-      _v2.copy(_v1).addScaledVector(_dir, 0.7);
-      _v2.y -= 0.08;
-
-      if (enemyHits.length > 0) {
-        const hit = enemyHits[0];
-        const enemyId = hit.object.userData.entityId as string;
-        const isHead = hit.object.userData.hitPart === 'head';
-        const enemy = this.enemies.find((en) => en.id === enemyId);
-
-        const blockedByWall = hit.distance > firstWallDist;
-        const canWallbang = blockedByWall && wallMat && wallMat !== 'stone';
-
-        if (enemy && (!blockedByWall || canWallbang)) {
-          if (blockedByWall && worldHits.length > 0) {
-            const destId = worldHits[0].object.userData.destructibleId as string | undefined;
-            if (destId) {
-              this.damageDestructibleProp(destId, stats.damage, worldHits[0].point);
-            }
-          }
-          const evalResult = evaluateHybridBallistics({
-            distanceMeters: hit.distance,
-            baseDamage: stats.damage,
-            headshot: isHead,
-            headshotMult: stats.headshotMult,
-            muzzleVelocity: stats.muzzleVelocity,
-            wallbangThrough: blockedByWall ? wallMat : undefined,
-          });
-
-          if (evalResult.mode === 'hitscan' || hit.distance <= HITSCAN_THRESHOLD_METERS) {
-            // Instant 0-35m crisp hitscan
-            this.applyDamageToEnemy(enemy, evalResult.effectiveDamage, isHead, wId);
-            this.spawnParticles(hit.point.x, hit.point.y, hit.point.z, isHead ? 14 : 7, isHead ? 0xf59e0b : 0x2dd4bf, 5.5);
-            if (!weapon.isMelee) this.spawnTracer(_v2, hit.point, isHead ? 0xf59e0b : 0x2dd4bf);
-          } else {
-            // > 35m realistic physical gravity projectile (base damage without double headshot scaling!)
-            const baseProjDmg = computeProjectileBaseDamage(
-              stats.damage,
-              blockedByWall ? wallMat : undefined
-            );
-            if (baseProjDmg > 0) {
-              this.spawnProjectile(
-                _v2,
-                _dir,
-                stats.muzzleVelocity * 0.14,
-                baseProjDmg,
-                stats.headshotMult,
-                true
-              );
-            }
-          }
-          continue;
-        }
-      }
-
-      if (worldHits.length > 0 && !weapon.isMelee) {
-        const wh = worldHits[0];
-        const barrelId = wh.object.userData.hazardBarrelId as string | undefined;
-        const destId = wh.object.userData.destructibleId as string | undefined;
-        if (barrelId) {
-          this.damageHazardBarrel(barrelId, stats.damage, wh.point);
-        } else if (destId) {
-          this.damageDestructibleProp(destId, stats.damage, wh.point);
-        } else {
-          this.stampBulletDecal(wh, wallMat);
-          const impactHex =
-            wallMat === 'metal' ? 0xfbbf24 : wallMat === 'wood' ? 0x8c6239 : 0xd4c3a3;
-          this.spawnParticles(
-            wh.point.x,
-            wh.point.y,
-            wh.point.z,
-            wallMat === 'metal' ? 7 : 5,
-            impactHex,
-            wallMat === 'metal' ? 5.6 : 4
-          );
-        }
-        if (p === 0 && wallMat) {
-          this.audio.playImpact(wallMat);
-        }
-        this.spawnTracer(_v2, wh.point, 0x94a3b8);
-      } else if (!weapon.isMelee) {
-        _v3.copy(_v1).addScaledVector(_dir, 60);
-        this.spawnTracer(_v2, _v3, 0x94a3b8);
-      }
-    }
-
-    if (!weapon.isMelee && pool.mag === 0 && pool.reserve > 0) {
-      this.startReload();
-    }
-    this.pushHudSnapshot();
+    tryFireWeapon(this.weaponsContext, isTriggerPull);
   }
 
   private spawnHazardBarrels(): void {
@@ -3536,5 +3269,13 @@ export class SentinelsEngine {
    */
   private get abilitiesContext(): AbilitiesContext {
     return this as unknown as AbilitiesContext;
+  }
+
+  /**
+   * Structural view of this engine for the extracted module. Same rationale as the
+   * other context getters: a single documented narrowing keeps encapsulation intact.
+   */
+  private get weaponsContext(): WeaponsContext {
+    return this as unknown as WeaponsContext;
   }
 }

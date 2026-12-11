@@ -96,9 +96,25 @@ for (let i = classIdx + 1; i <= classEnd; i++) {
     } else {
       declLine = declLine.replace(/\s*=\s*null;?\s*$/, '').replace(/;\s*$/, '').trim();
     }
-    // Keep only `name: Type` — a shorthand initializer is not a valid interface member.
+    // A field with an explicit type: keep `name: Type` and drop any initializer.
+    // The initializer starts at the first `=` that sits outside brackets/angle brackets,
+    // so `Record<WeaponId, {mag: number}> = {}` keeps its full type.
     let typed = declLine.trim();
-    if (!/^[A-Za-z0-9_$]+\s*:/.test(typed)) {
+    if (/^[A-Za-z0-9_$]+\s*:/.test(typed)) {
+      let angle = 0, brace = 0, paren = 0, cut = -1;
+      for (let k = 0; k < typed.length; k++) {
+        const ch = typed[k];
+        if (ch === '<') angle++;
+        else if (ch === '>') angle--;
+        else if (ch === '{') brace++;
+        else if (ch === '}') brace--;
+        else if (ch === '(') paren++;
+        else if (ch === ')') paren--;
+        else if (ch === '=' && angle === 0 && brace === 0 && paren === 0) { cut = k; break; }
+      }
+      if (cut > 0) typed = typed.slice(0, cut).trim();
+      typed = typed.replace(/;\s*$/, '').trim();
+    } else {
       // No explicit annotation: rebuild the type from the initializer where it is
       // unambiguous (Set/Map generics and primitives cover every unannotated field here).
       const setGeneric = /= new Set<([^>]+)>/.exec(line);
@@ -187,7 +203,9 @@ for (const bodyLines of bodies.values()) {
   for (const mm of body.matchAll(/this\.([A-Za-z0-9_$]+)/g)) {
     const n = mm[1];
     if (fields.has(n)) usedFields.add(n);
-    else if (members.has(n)) usedMembers.add(n);
+    // Methods also being extracted in this run become sibling functions, not context
+    // members — calling them through the context would recurse forever.
+    else if (members.has(n) && !bodies.has(n)) usedMembers.add(n);
   }
 }
 
@@ -220,10 +238,13 @@ for (const m of [...usedMembers].sort()) {
       sig = joined;
     }
     const head = sig.slice(0, sig.indexOf('{')).trimEnd();
-    // Interface members cannot carry default values or `async`; defaults become optional.
+    // Interface members cannot carry default values or `async`; untyped parameters with
+    // defaults become optional `?: number` (every such parameter in this codebase is a
+    // numeric tuning knob).
     const signature = head
       .replace(/^  (?:private|public|protected) (?:async )?/, '')
-      .replace(/([A-Za-z0-9_$]+)(\??):\s*([^,)=]+)=\s*[^,)]+/g, '$1?: $3');
+      .replace(/([A-Za-z0-9_$]+)(\??):\s*([^,)=]+)=\s*[^,)]+/g, '$1?: $3')
+      .replace(/([A-Za-z0-9_$]+)\s*=\s*[^,)]+/g, '$1?: number');
     ifaceLines.push('  ' + signature + ';');
   } else if (info.kind === 'getter') {
     ifaceLines.push(`  readonly ${m}: unknown;`);
@@ -237,15 +258,20 @@ for (const t of targets) {
   const converted = body
     .map((l) => l.replace(/\bthis\./g, 'ctx.'))
     .map((l) => l.replace(/^  private /, 'export function ').replace(/^  export function /, 'export function '));
+  // Calls to siblings inside the same extraction still read `ctx.foo(...)`; route them to
+  // the sibling function directly (with `ctx` re-passed) instead of recursing via context.
+  const siblingFixed = converted.map((l) =>
+    targets.reduce((acc, sib) => acc.replace(new RegExp(`\\bctx\\.${sib}\\(`, 'g'), `${sib}(ctx, `), l)
+  );
   // First line: `  private name(args): ret {` -> `export function name(ctx: <Name>Context, args...)`
-  const first = converted[0];
+  const first = siblingFixed[0];
   const sigMatch = /^export function ([A-Za-z0-9_$]+)\(([^)]*)\)/.exec(first);
   if (sigMatch) {
     const params = sigMatch[2].trim();
     const newParams = params ? `ctx: ${name}Context, ${params}` : `ctx: ${name}Context`;
-    converted[0] = first.replace(/\(([^)]*)\)/, `(${newParams})`);
+    siblingFixed[0] = first.replace(/\(([^)]*)\)/, `(${newParams})`);
   }
-  fnBlocks.push(converted.join('\n'));
+  fnBlocks.push(siblingFixed.join('\n'));
 }
 
 const module = [
