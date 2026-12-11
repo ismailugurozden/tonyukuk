@@ -259,6 +259,7 @@ import {
 } from './hudSnapshot';
 import { updateTurret, type TurretContext } from './turretRuntime';
 import { updateWeaponsAndAbility, type WeaponsTickContext } from './weaponsTick';
+import { update, type EngineLoopContext } from './engineLoop';
 
 export type { EngineCallbacks, GraphicsQuality, GraphicsSettings } from './engineTypes';
 
@@ -1329,162 +1330,7 @@ export class SentinelsEngine {
 
   // --- Simulation Step ---
   private update(rawDt: number): void {
-    const dt = Math.min(rawDt, 0.05); // Clamp frame delta time <= 50ms
-
-    // Update TSL shaders (cloth/foliage wind, water ripples, wind-stream leaves, sunbeams, EMP, ocean)
-    this.mats.windTimeUniform.value += dt;
-    this.ppWindTime.value += dt;
-    this.ppGrainTime.value = (this.ppGrainTime.value + dt * 7.3) % 100;
-    this.dynamicChromaticKick = THREE.MathUtils.damp(this.dynamicChromaticKick, 0, 9.5, dt);
-    const baseCa = this.mouseAdsHeld ? 0.025 : 0.048;
-    const slideCa = this.slideTimer > 0 ? 0.055 : 0;
-    this.ppChromaticStrength.value = baseCa + slideCa + this.dynamicChromaticKick;
-
-    if (this.arena?.godRayMats) {
-      for (const gMat of this.arena.godRayMats) {
-        gMat.uTime.value += dt;
-      }
-    }
-    if (this.arena?.empRingMat) {
-      this.arena.empRingMat.uTime.value += dt;
-    }
-    if (this.arena?.oceanMat) {
-      this.arena.oceanMat.uTime.value += dt;
-    }
-
-    if (this.phase === 'title') {
-      this.updateTitleFlyover(dt);
-      return;
-    }
-
-    if (this.phase !== 'playing') {
-      return;
-    }
-
-    // Pending victory/defeat beat
-    if (this.pendingOutcome) {
-      this.defeatDelayTimer -= dt;
-      if (this.defeatDelayTimer <= 0) {
-        this.finalizeMatchEnd();
-      }
-      return;
-    }
-
-    // Real-time visual feedback timers (always tick even during hitstop)
-    if (this.muzzleFlashTimer > 0) {
-      this.muzzleFlashTimer -= dt;
-      if (this.muzzleFlashTimer <= 0 && this.viewmodelObj) {
-        this.viewmodelObj.muzzleFlash.visible = false;
-      }
-    }
-    if (this.muzzlePointLight.intensity > 0.01) {
-      this.muzzlePointLight.intensity = THREE.MathUtils.damp(
-        this.muzzlePointLight.intensity,
-        0,
-        38,
-        dt
-      );
-    } else {
-      this.muzzlePointLight.intensity = 0;
-    }
-    if (this.blastPointLight.intensity > 0.05) {
-      this.blastPointLight.intensity = THREE.MathUtils.damp(
-        this.blastPointLight.intensity,
-        0,
-        9.5,
-        dt
-      );
-    } else {
-      this.blastPointLight.intensity = 0;
-    }
-    this.updateHazardBarrels(dt);
-    this.updateLaserSight(dt);
-    if (this.inspectTimer > 0) {
-      this.inspectTimer = Math.max(0, this.inspectTimer - dt);
-    }
-    if (this.hitmarkerTimer > 0) {
-      this.hitmarkerTimer -= dt;
-      if (this.hitmarkerTimer <= 0) this.hitmarkerType = 'none';
-    }
-    this.damageFlash = Math.max(0, this.damageFlash - dt * 1.9);
-    this.damageDirAlpha = Math.max(0, this.damageDirAlpha - dt * 1.15);
-    this.flashBlind = Math.max(0, this.flashBlind - dt * 0.9);
-    this.cameraTrauma = Math.max(0, this.cameraTrauma - dt * 1.8);
-    this.suppression = stepSuppression(this.suppression, dt, 0);
-    this.ppVignetteStrength.value = 0.58 + this.suppression * 0.34;
-    this.audio.setSuppressionMuffle(computeSuppressionCutoffHz(this.suppression));
-    this.timeSinceLastKill += dt;
-    if (this.multiKillTimer > 0) {
-      this.multiKillTimer -= dt;
-      if (this.multiKillTimer <= 0) {
-        this.multiKillTier = 'none';
-      }
-    }
-
-    // Update 3D tactical ping lifecycle & live enemy tracking
-    if (this.activePing.active) {
-      this.activePing.remainingSec -= dt;
-      if (this.activePing.targetEnemyId) {
-        const tracked = this.enemies.find(
-          (en) => en.id === this.activePing.targetEnemyId && en.alive
-        );
-        if (tracked) {
-          this.activePing.x = tracked.x;
-          this.activePing.y = tracked.y;
-          this.activePing.z = tracked.z;
-          this.pingBeacon.position.set(tracked.x, tracked.y, tracked.z);
-        } else {
-          this.activePing.remainingSec = 0;
-        }
-      }
-      if (this.activePing.remainingSec <= 0) {
-        this.activePing.active = false;
-        this.pingBeacon.visible = false;
-      }
-    }
-
-    if (this.hp > 0 && this.hp <= 30) {
-      this.heartbeatTimer -= dt;
-      if (this.heartbeatTimer <= 0) {
-        const severity = Math.min(1, (35 - this.hp) / 30);
-        this.audio.playHeartbeat(severity);
-        this.heartbeatTimer = 0.72 + (1 - severity) * 0.34;
-      }
-    } else {
-      this.heartbeatTimer = 0;
-    }
-    if (this.bannerTimer > 0) {
-      this.bannerTimer -= dt;
-      if (this.bannerTimer <= 0) this.bannerKey = null;
-    }
-
-    // Hitstop pauses gameplay sim briefly while camera shake & hit flashes stay alive
-    if (this.hitstopTimer > 0) {
-      this.hitstopTimer -= dt;
-      this.updateCameraRig(dt);
-      return;
-    }
-
-    const simDt = dt;
-    this.matchElapsed += simDt;
-
-    this.updatePlayerMovement(simDt);
-    this.updateWeaponsAndAbility(simDt);
-    this.updateModeRulesAndInteractables(simDt);
-    this.updateEnemies(simDt);
-    this.updateTurret(simDt);
-    this.updateProjectiles(simDt);
-    this.updateSmokesAndParticles(simDt);
-    this.updateCameraRig(simDt);
-
-    this.justPressed.clear();
-
-    // Throttled HUD update (~10Hz) so React never reconciles at 60Hz
-    this.hudSyncAcc += dt;
-    if (this.hudSyncAcc >= 0.1) {
-      this.hudSyncAcc = 0;
-      this.pushHudSnapshot();
-    }
+    update(this.loopContext, rawDt);
   }
 
   private updateTitleFlyover(dt: number): void {
@@ -1806,5 +1652,13 @@ export class SentinelsEngine {
    */
   private get weaponsTickContext(): WeaponsTickContext {
     return this as unknown as WeaponsTickContext;
+  }
+
+  /**
+   * Structural view of this engine for the extracted module. Same rationale as the
+   * other context getters: a single documented narrowing keeps encapsulation intact.
+   */
+  private get loopContext(): EngineLoopContext {
+    return this as unknown as EngineLoopContext;
   }
 }
