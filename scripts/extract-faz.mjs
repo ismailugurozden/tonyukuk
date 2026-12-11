@@ -257,7 +257,11 @@ for (const t of targets) {
   const body = bodies.get(t);
   const converted = body
     .map((l) => l.replace(/\bthis\./g, 'ctx.'))
-    .map((l) => l.replace(/^  private /, 'export function ').replace(/^  export function /, 'export function '));
+    .map((l) =>
+      l
+        .replace(/^  (?:private|public|protected) /, 'export function ')
+        .replace(/^  export function /, 'export function ')
+    );
   // Calls to siblings inside the same extraction still read `ctx.foo(...)`; route them to
   // the sibling function directly (with `ctx` re-passed) instead of recursing via context.
   const siblingFixed = converted.map((l) =>

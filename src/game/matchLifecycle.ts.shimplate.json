@@ -1,0 +1,174 @@
+{
+  "targets": [
+    "setMode",
+    "setOperator",
+    "setPrimaryWeapon",
+    "setLoadout",
+    "setMuted",
+    "playUiClick",
+    "setGraphicsSettings",
+    "setBuyMenuOpen",
+    "purchaseItem",
+    "startMatch",
+    "pauseGame",
+    "resumeGame",
+    "returnToTitle",
+    "resetAmmoPools",
+    "clearDynamicWorldObjects",
+    "loadArenaForMode",
+    "startRoundOrSession",
+    "spawnEnemies",
+    "finishOtukenRound",
+    "triggerMatchEnd",
+    "finalizeMatchEnd",
+    "showBanner",
+    "getCurrentCallout",
+    "getInteractPromptKey"
+  ],
+  "shimPlan": [
+    {
+      "name": "setMode",
+      "sig": "(mode: GameModeId): void {",
+      "lines": 1053,
+      "removed": 7
+    },
+    {
+      "name": "setOperator",
+      "sig": "(operatorId: OperatorId): void {",
+      "lines": 1061,
+      "removed": 4
+    },
+    {
+      "name": "setPrimaryWeapon",
+      "sig": "(weaponId: WeaponId): void {",
+      "lines": 1066,
+      "removed": 12
+    },
+    {
+      "name": "setLoadout",
+      "sig": "(weaponId: WeaponId, loadout: WeaponLoadout): void {",
+      "lines": 1079,
+      "removed": 13
+    },
+    {
+      "name": "setMuted",
+      "sig": "(muted: boolean): void {",
+      "lines": 1093,
+      "removed": 3
+    },
+    {
+      "name": "playUiClick",
+      "sig": "(): void {",
+      "lines": 1097,
+      "removed": 4
+    },
+    {
+      "name": "setGraphicsSettings",
+      "sig": "(partial: Partial<GraphicsSettings>): void {",
+      "lines": 1102,
+      "removed": 21
+    },
+    {
+      "name": "setBuyMenuOpen",
+      "sig": "(open: boolean): void {",
+      "lines": 1124,
+      "removed": 9
+    },
+    {
+      "name": "purchaseItem",
+      "sig": "(itemId: string): boolean {",
+      "lines": 1134,
+      "removed": 41
+    },
+    {
+      "name": "startMatch",
+      "sig": "(): void {",
+      "lines": 1176,
+      "removed": 46
+    },
+    {
+      "name": "pauseGame",
+      "sig": "(): void {",
+      "lines": 1223,
+      "removed": 15
+    },
+    {
+      "name": "resumeGame",
+      "sig": "(): void {",
+      "lines": 1239,
+      "removed": 10
+    },
+    {
+      "name": "returnToTitle",
+      "sig": "(): void {",
+      "lines": 1250,
+      "removed": 14
+    },
+    {
+      "name": "resetAmmoPools",
+      "sig": "(): void {",
+      "lines": 1265,
+      "removed": 9
+    },
+    {
+      "name": "clearDynamicWorldObjects",
+      "sig": "(): void {",
+      "lines": 1275,
+      "removed": 100
+    },
+    {
+      "name": "loadArenaForMode",
+      "sig": "(mode: GameModeId): void {",
+      "lines": 1376,
+      "removed": 92
+    },
+    {
+      "name": "startRoundOrSession",
+      "sig": "(resetLoadoutAmmo: boolean): void {",
+      "lines": 1469,
+      "removed": 103
+    },
+    {
+      "name": "spawnEnemies",
+      "sig": "(count: number): void {",
+      "lines": 1573,
+      "removed": 62
+    },
+    {
+      "name": "finishOtukenRound",
+      "sig": "(playerWon: boolean, objBonus: boolean): void {",
+      "lines": 1855,
+      "removed": 21
+    },
+    {
+      "name": "triggerMatchEnd",
+      "sig": "(victory: boolean): void {",
+      "lines": 1877,
+      "removed": 6
+    },
+    {
+      "name": "finalizeMatchEnd",
+      "sig": "(): void {",
+      "lines": 1884,
+      "removed": 27
+    },
+    {
+      "name": "showBanner",
+      "sig": "(key: LocalizationKey): void {",
+      "lines": 1912,
+      "removed": 4
+    },
+    {
+      "name": "getCurrentCallout",
+      "sig": "(): LocalizationKey {",
+      "lines": 2485,
+      "removed": 9
+    },
+    {
+      "name": "getInteractPromptKey",
+      "sig": "(): LocalizationKey | null {",
+      "lines": 2495,
+      "removed": 16
+    }
+  ]
+}

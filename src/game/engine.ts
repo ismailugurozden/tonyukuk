@@ -219,6 +219,33 @@ import {
   updatePlayerMovement,
   type MovementContext,
 } from './movementController';
+import {
+  setMode,
+  setOperator,
+  setPrimaryWeapon,
+  setLoadout,
+  setMuted,
+  playUiClick,
+  setGraphicsSettings,
+  setBuyMenuOpen,
+  purchaseItem,
+  startMatch,
+  pauseGame,
+  resumeGame,
+  returnToTitle,
+  resetAmmoPools,
+  clearDynamicWorldObjects,
+  loadArenaForMode,
+  startRoundOrSession,
+  spawnEnemies,
+  finishOtukenRound,
+  triggerMatchEnd,
+  finalizeMatchEnd,
+  showBanner,
+  getCurrentCallout,
+  getInteractPromptKey,
+  type MatchContext,
+} from './matchLifecycle';
 
 export type { EngineCallbacks, GraphicsQuality, GraphicsSettings } from './engineTypes';
 
@@ -1052,586 +1079,75 @@ export class SentinelsEngine {
 
   // --- Public API for React UI ---
   public setMode(mode: GameModeId): void {
-    if (this.mode === mode && this.arena) return;
-    this.mode = mode;
-    this.cameraMode = 'fpp';
-    this.loadArenaForMode(mode);
-    this.pushHudSnapshot();
+    setMode(this.lifecycleContext, mode);
   }
 
   public setOperator(operatorId: OperatorId): void {
-    this.operatorId = operatorId;
-    this.pushHudSnapshot();
+    setOperator(this.lifecycleContext, operatorId);
   }
 
   public setPrimaryWeapon(weaponId: WeaponId): void {
-    this.primaryWeaponId = weaponId;
-    const stats = this.getWeaponStats(weaponId);
-    this.ammoByWeapon[weaponId] = {
-      mag: stats.magSize,
-      reserve: WEAPONS[weaponId].reserveMax,
-    };
-    if (this.activeSlot === 1) {
-      this.rebuildViewmodel();
-    }
-    this.pushHudSnapshot();
+    setPrimaryWeapon(this.lifecycleContext, weaponId);
   }
 
   public setLoadout(weaponId: WeaponId, loadout: WeaponLoadout): void {
-    this.loadouts[weaponId] = { ...loadout };
-    this.cachedWeaponStats.delete(weaponId);
-    const stats = this.getWeaponStats(weaponId);
-    this.ammoByWeapon[weaponId] = {
-      mag: stats.magSize,
-      reserve: WEAPONS[weaponId].reserveMax,
-    };
-    if (this.getActiveWeaponId() === weaponId) {
-      this.rebuildViewmodel();
-    }
-    this.pushHudSnapshot();
+    setLoadout(this.lifecycleContext, weaponId, loadout);
   }
 
   public setMuted(muted: boolean): void {
-    this.audio.setMuted(muted);
+    setMuted(this.lifecycleContext, muted);
   }
 
   public playUiClick(): void {
-    this.audio.unlock();
-    this.audio.playUiClick();
+    playUiClick(this.lifecycleContext);
   }
 
   public setGraphicsSettings(partial: Partial<GraphicsSettings>): void {
-    this.graphicsSettings = {
-      ...this.graphicsSettings,
-      ...partial,
-    };
-    const { quality, renderScale, volumetrics } = this.graphicsSettings;
-    const baseDpr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2);
-    const effectiveDpr = Math.max(0.65, baseDpr * renderScale);
-
-    this.renderer.setPixelRatio(effectiveDpr);
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl && quality !== 'balanced';
-    this.ppBloomMix.value = quality === 'ultra' ? 1.0 : 0.0;
-    this.ppAoStrength.value = quality === 'ultra' ? 0.82 : quality === 'high' ? 0.5 : 0.0;
-    this.ppChromaticStrength.value = quality === 'ultra' ? 0.055 : 0.0;
-    this.ppVignetteStrength.value = quality !== 'balanced' ? 0.58 : 0.0;
-    this.keyLight.castShadow = !this.isSoftwareGl && quality !== 'balanced';
-    if (this.arena) {
-      this.arena.godRayGroup.visible = volumetrics && !this.powerOut;
-    }
-    this.renderFrame();
+    setGraphicsSettings(this.lifecycleContext, partial);
   }
 
   public setBuyMenuOpen(open: boolean): void {
-    this.buyMenuOpen = open;
-    if (open && document.pointerLockElement) {
-      document.exitPointerLock?.();
-    }
-    this.heldKeys.clear();
-    this.mouseFireHeld = false;
-    this.mouseAdsHeld = false;
+    setBuyMenuOpen(this.lifecycleContext, open);
   }
 
   public purchaseItem(itemId: string): boolean {
-    const prices: Record<string, number> = {
-      mpt76x: WEAPONS.mpt76x.cost,
-      ak38: WEAPONS.ak38.cost,
-      kirgiz9: WEAPONS.kirgiz9.cost,
-      bora338: WEAPONS.bora338.cost,
-      turan12: WEAPONS.turan12.cost,
-      armor_lv2: 650,
-      armor_lv4: 1000,
-      defuse_kit: 400,
-      smoke: 300,
-      flash: 200,
-    };
-    const cost = prices[itemId];
-    if (cost === undefined || this.economy.credits < cost) return false;
-
-    this.economy.credits -= cost;
-    if (itemId in WEAPONS) {
-      this.setPrimaryWeapon(itemId as WeaponId);
-      this.activeSlot = 1;
-      this.rebuildViewmodel();
-    } else if (itemId === 'armor_lv2') {
-      this.economy.armorTier = 2;
-      this.maxArmor = 50;
-      this.armor = 50;
-    } else if (itemId === 'armor_lv4') {
-      this.economy.armorTier = 4;
-      this.maxArmor = 100;
-      this.armor = 100;
-    } else if (itemId === 'defuse_kit') {
-      this.economy.hasDefuseKit = true;
-    } else if (itemId === 'smoke') {
-      this.smokesCount = Math.min(3, this.smokesCount + 1);
-    } else if (itemId === 'flash') {
-      this.flashesCount = Math.min(3, this.flashesCount + 1);
-    }
-
-    this.audio.playReload();
-    this.pushHudSnapshot();
-    return true;
+    return purchaseItem(this.lifecycleContext, itemId);
   }
 
   public startMatch(): void {
-    this.audio.unlock();
-    this.heldKeys.clear();
-    this.justPressed.clear();
-    this.mouseFireHeld = false;
-    this.mouseAdsHeld = false;
-    this.pendingOutcome = null;
-    this.defeatDelayTimer = 0;
-    this.buyMenuOpen = false;
-    this.callbacks.onBuyMenuToggle(false);
-
-    // Reset full match stats
-    this.eliminations = 0;
-    this.roundElims = 0;
-    this.headshots = 0;
-    this.shotsFired = 0;
-    this.shotsHit = 0;
-    this.damageDealt = 0;
-    this.score = 0;
-    this.playerScore = 0;
-    this.enemyScore = 0;
-    this.matchElapsed = 0;
-    this.usedStreaks.clear();
-    this.killFeed = [];
-    this.economy = {
-      credits: 3400,
-      consecutiveLosses: 0,
-      playerRounds: 0,
-      enemyRounds: 0,
-      roundNumber: 1,
-      hasDefuseKit: false,
-      armorTier: 2,
-    };
-
-    this.loadArenaForMode(this.mode);
-    this.startRoundOrSession(true);
-    this.camera.rotation.set(0, 0, 0);
-    this.updateCameraRig(0.016);
-    this.renderFrame();
-
-    this.phase = 'playing';
-    this.audio.setAmbientPaused(false);
-    document.body.dataset.state = 'playing';
-    this.callbacks.onPhaseChange('playing');
-    this.pushHudSnapshot();
+    startMatch(this.lifecycleContext);
   }
 
   public pauseGame(): void {
-    if (this.phase !== 'playing') return;
-    this.phase = 'paused';
-    this.audio.setAmbientPaused(true);
-    this.buyMenuOpen = false;
-    this.callbacks.onBuyMenuToggle(false);
-    this.heldKeys.clear();
-    this.mouseFireHeld = false;
-    this.mouseAdsHeld = false;
-    if (document.pointerLockElement) {
-      document.exitPointerLock?.();
-    }
-    document.body.dataset.state = 'paused';
-    this.callbacks.onPhaseChange('paused');
+    pauseGame(this.lifecycleContext);
   }
 
   public resumeGame(): void {
-    if (this.phase !== 'paused') return;
-    this.audio.unlock();
-    this.audio.setAmbientPaused(false);
-    this.heldKeys.clear();
-    this.phase = 'playing';
-    document.body.dataset.state = 'playing';
-    this.callbacks.onPhaseChange('playing');
-    this.pushHudSnapshot();
+    resumeGame(this.lifecycleContext);
   }
 
   public returnToTitle(): void {
-    this.phase = 'title';
-    this.audio.setAmbientPaused(true);
-    this.buyMenuOpen = false;
-    this.callbacks.onBuyMenuToggle(false);
-    this.heldKeys.clear();
-    this.mouseFireHeld = false;
-    this.mouseAdsHeld = false;
-    if (document.pointerLockElement) {
-      document.exitPointerLock?.();
-    }
-    document.body.dataset.state = 'title';
-    this.callbacks.onPhaseChange('title');
+    returnToTitle(this.lifecycleContext);
   }
 
   private resetAmmoPools(): void {
-    (Object.keys(WEAPONS) as WeaponId[]).forEach((id) => {
-      const stats = this.getWeaponStats(id);
-      this.ammoByWeapon[id] = {
-        mag: stats.magSize,
-        reserve: WEAPONS[id].reserveMax,
-      };
-    });
+    resetAmmoPools(this.lifecycleContext);
   }
 
   private clearDynamicWorldObjects(): void {
-    for (const e of this.enemies) {
-      this.scene.remove(e.root);
-      this.disposeObject3D(e.root);
-    }
-    this.enemies = [];
-
-    for (const s of this.activeSmokes) {
-      this.scene.remove(s.group);
-      this.disposeObject3D(s.group);
-    }
-    this.activeSmokes = [];
-
-    if (this.shellMesh && this.shellPool.length > 0) {
-      _mat4.makeScale(0, 0, 0);
-      for (let i = 0; i < this.shellPool.length; i++) {
-        this.shellPool[i].active = false;
-        this.shellMesh.setMatrixAt(i, _mat4);
-      }
-      this.shellMesh.instanceMatrix.needsUpdate = true;
-    }
-
-    if (this.decalMesh) {
-      _mat4.makeScale(0, 0, 0);
-      for (let i = 0; i < this.decalPoolSize; i++) {
-        this.decalMesh.setMatrixAt(i, _mat4);
-      }
-      this.decalMesh.instanceMatrix.needsUpdate = true;
-      this.decalCursor = 0;
-    }
-    this.damageDirAlpha = 0;
-    this.inspectTimer = 0;
-    this.heartbeatTimer = 0;
-    this.burstRemaining = 0;
-    this.barrelHeat = 0;
-    this.boltBlowback = 0;
-    this.breathHold = createBreathHoldState();
-    this.activePing = createInactivePing();
-    if (this.pingBeacon) {
-      this.pingBeacon.visible = false;
-    }
-    this.suppression = 0;
-    this.audio.setSuppressionMuffle(20000);
-    this.multiKillStreak = 0;
-    this.timeSinceLastKill = 99;
-    this.multiKillTier = 'none';
-    this.multiKillTimer = 0;
-    if (this.muzzlePointLight) {
-      this.muzzlePointLight.intensity = 0;
-    }
-    if (this.blastPointLight) {
-      this.blastPointLight.intensity = 0;
-    }
-    if (this.laserBeamMesh) this.laserBeamMesh.visible = false;
-    if (this.laserDotMesh) this.laserDotMesh.visible = false;
-
-    for (const hb of this.hazardBarrels) {
-      if (this.arena) {
-        const idx = this.arena.shootableMeshes.indexOf(hb.hitMesh);
-        if (idx !== -1) this.arena.shootableMeshes.splice(idx, 1);
-      }
-      this.scene.remove(hb.group);
-      this.disposeObject3D(hb.group);
-    }
-    this.hazardBarrels = [];
-
-    if (this.activeTurret) {
-      this.scene.remove(this.activeTurret.root);
-      this.disposeObject3D(this.activeTurret.root);
-      this.activeTurret = null;
-    }
-
-    if (this.bombMesh) {
-      this.scene.remove(this.bombMesh);
-      this.disposeObject3D(this.bombMesh);
-      this.bombMesh = null;
-    }
-
-    if (this.tppAvatar) {
-      this.scene.remove(this.tppAvatar);
-      this.disposeObject3D(this.tppAvatar);
-      this.tppAvatar = null;
-    }
-
-    for (const p of this.projectiles) {
-      p.active = false;
-      p.mesh.visible = false;
-    }
-
-    for (const tr of this.tracerPool) {
-      tr.active = false;
-      tr.life = 0;
-      tr.line.visible = false;
-    }
-
-    for (const d of this.debrisPieces) {
-      this.scene.remove(d.mesh);
-    }
-    this.debrisPieces = [];
+    clearDynamicWorldObjects(this.lifecycleContext);
   }
 
   private loadArenaForMode(mode: GameModeId): void {
-    this.clearDynamicWorldObjects();
-    if (this.arena) {
-      this.scene.remove(this.arena.group);
-      this.disposeObject3D(this.arena.group);
-      this.arena = null;
-    }
-
-    const meta = GAME_MODES[mode];
-    const arena = buildArena(meta.mapId, this.mats);
-    this.arena = arena;
-    this.scene.add(arena.group);
-    this.audio.setAmbientBiome(meta.mapId);
-    // Biome-specific Ghost of Tsushima atmospheric wind particles (golden leaves, sea mist, snow, embers)
-    if (this.ambientDustMat) {
-      const dustHex =
-        meta.mapId === 'silk_citadel'
-          ? 0xe2b778
-          : meta.mapId === 'caspian_rig'
-          ? 0xcbd8e4
-          : meta.mapId === 'orkhon_valley'
-          ? 0xe8f1f8
-          : 0xf59e0b;
-      this.ambientDustMat.color.setHex(dustHex);
-    }
-
-    // Configure TSL Physical Atmospheric SkyMesh & Sun Direction per Arena
-    const sc = arena.skyConfig;
-    const phi = THREE.MathUtils.degToRad(90 - sc.elevation);
-    const theta = THREE.MathUtils.degToRad(sc.azimuth);
-    const sunDir = new THREE.Vector3().setFromSphericalCoords(1, phi, theta);
-    this.currentSkyConfig = sc;
-    this.currentSunDir.copy(sunDir);
-
-    this.sky.visible = sc.useSky;
-    if (sc.useSky) {
-      this.sky.turbidity.value = sc.turbidity;
-      this.sky.rayleigh.value = sc.rayleigh;
-      this.sky.mieCoefficient.value = sc.mieCoefficient;
-      this.sky.mieDirectionalG.value = sc.mieDirectionalG;
-      this.sky.sunPosition.value.copy(sunDir);
-      this.sky.showSunDisc.value = true;
-      this.sky.cloudCoverage.value = 0.25;
-      this.sky.cloudDensity.value = 0.3;
-      this.scene.background = null;
-    } else {
-      this.scene.background = new THREE.Color(arena.skyColor);
-    }
-
-    this.keyLight.color.setHex(sc.sunColor);
-    this.keyLight.intensity = sc.sunIntensity;
-    this.keyLight.position.copy(sunDir).multiplyScalar(75);
-    this.hemiLight.color.setHex(sc.hemiSkyColor);
-    this.hemiLight.groundColor.setHex(sc.hemiGroundColor);
-    this.hemiLight.intensity = sc.hemiIntensity;
-    this.rimLight.intensity = sc.useSky ? 0.35 : 0.15;
-    this.bounceLight.color.setHex(sc.hemiGroundColor);
-    this.bounceLight.intensity = sc.useSky ? 0.55 : 0.25;
-    this.bounceLight.position.set(-sunDir.x * 40, 8, -sunDir.z * 40);
-    this.renderer.toneMappingExposure = sc.exposure;
-
-    // Bake real-time dynamic Sky + Ground Hemisphere PMREM Global Illumination
-    if (this.rendererReady) {
-      this.rebuildDynamicSkyEnvironment(sc, sunDir);
-    }
-    arena.godRayGroup.visible = this.graphicsSettings.volumetrics;
-
-    if (arena.oceanMat) {
-      arena.oceanMat.uSunDir.value.copy(sunDir).normalize();
-      arena.oceanMat.uSunColor.value.setHex(sc.sunColor);
-    }
-
-    this.scene.fog = new THREE.FogExp2(arena.fogColor, arena.fogDensity);
-    if (!this.isSoftwareGl && this.rendererReady) {
-      void this.renderer.compileAsync(this.scene, this.camera).catch(() => {});
-    }
-
-    // Set spawn immediately so even pre-start camera knows arena bounds
-    this.px = arena.playerSpawn.x;
-    this.py = arena.playerSpawn.y;
-    this.pz = arena.playerSpawn.z;
-    this.yaw = arena.playerSpawn.yaw;
-    this.pitch = 0;
-
-    // Build TPP player avatar (only shown when player toggles TPP in Steppe Siege BR)
-    const tpp = buildOperatorModel('breacher', 'player_tpp', this.mats);
-    tpp.visorMat.color.setHex(0x2dd4bf);
-    tpp.visorMat.emissive.setHex(0x2dd4bf);
-    tpp.root.visible = false;
-    this.scene.add(tpp.root);
-    this.tppAvatar = tpp.root;
+    loadArenaForMode(this.lifecycleContext, mode);
   }
 
   private startRoundOrSession(resetLoadoutAmmo: boolean): void {
-    if (!this.arena) return;
-    this.clearDynamicWorldObjects();
-
-    // Recreate TPP avatar after clear
-    const tpp = buildOperatorModel('breacher', 'player_tpp', this.mats);
-    tpp.visorMat.color.setHex(0x2dd4bf);
-    tpp.visorMat.emissive.setHex(0x2dd4bf);
-    tpp.root.visible = this.cameraMode === 'tpp';
-    this.scene.add(tpp.root);
-    this.tppAvatar = tpp.root;
-
-    this.px = this.arena.playerSpawn.x;
-    this.py = this.arena.playerSpawn.y;
-    this.pz = this.arena.playerSpawn.z;
-    this.vx = 0;
-    this.vy = 0;
-    this.vz = 0;
-    this.yaw = this.arena.playerSpawn.yaw;
-    this.pitch = 0;
-    this.recoilPitch = 0;
-    this.recoilYaw = 0;
-    this.peekTilt = 0;
-    this.isCrouching = false;
-    this.crouchToggle = false;
-    this.ziplineActive = false;
-
-    this.hp = 100;
-    this.maxHp = 100;
-    this.maxArmor = this.economy.armorTier >= 4 ? 100 : this.economy.armorTier >= 2 ? 50 : 25;
-    this.armor = this.maxArmor;
-    this.abilityState = 'ready';
-    this.abilityTimer = 0;
-    this.uavTimer = 0;
-    this.shieldHp = 0;
-    if (this.shieldMesh) this.shieldMesh.visible = false;
-    this.reloading = false;
-    this.plateTimer = 0;
-    this.roundElims = 0;
-    this.smokesCount = Math.max(1, this.smokesCount);
-    this.flashesCount = Math.max(1, this.flashesCount);
-    this.platesCount = 2;
-    this.bombPlanted = false;
-    this.bombPlantedByPlayer = false;
-    this.plantProgress = 0;
-    this.bombTimer = BOMB_FUSE_SEC;
-    this.extractProgress = 0;
-    this.powerOut = false;
-    this.powerTimer = 0;
-    this.damOpened = false;
-    if (this.arena.damGateMesh) {
-      this.arena.damGateMesh.position.y = 3.8;
-    }
-    if (this.arena.damGateCollider) {
-      this.arena.damGateCollider.disabled = false;
-    }
-    for (const l of this.arena.vaultLights) {
-      l.intensity = 34;
-    }
-    for (const inter of this.arena.interactables) {
-      inter.used = false;
-    }
-    this.arena.godRayGroup.visible = this.graphicsSettings.volumetrics;
-    // Restore any shattered wooden crates on fresh round/match start
-    for (const prop of this.arena.destructibles) {
-      prop.hp = prop.maxHp;
-      prop.destroyed = false;
-      prop.shakeTimer = 0;
-      prop.collider.disabled = false;
-      prop.mesh.visible = true;
-      prop.mesh.position.set(prop.x, prop.baseY, prop.z);
-      if (!this.arena.shootableMeshes.includes(prop.mesh)) {
-        this.arena.shootableMeshes.push(prop.mesh);
-      }
-    }
-    this.spawnHazardBarrels();
-
-    if (resetLoadoutAmmo) {
-      this.resetAmmoPools();
-    }
-
-    this.activeSlot = 1;
-    this.rebuildViewmodel();
-
-    if (this.mode === 'otuken_5v5') {
-      this.roundPhase = 'buy';
-      this.phaseTimer = 8; // Crisp tactical buy phase (player can already move & press B)
-      this.spawnEnemies(5);
-    } else if (this.mode === 'raid_6v6') {
-      this.roundPhase = 'active';
-      this.phaseTimer = 300;
-      this.spawnEnemies(6);
-    } else if (this.mode === 'steppe_br') {
-      this.roundPhase = 'active';
-      this.phaseTimer = 360;
-      this.spawnEnemies(7);
-    } else {
-      // Caravan Extraction
-      this.roundPhase = 'active';
-      this.phaseTimer = 240;
-      this.spawnEnemies(5);
-    }
+    startRoundOrSession(this.lifecycleContext, resetLoadoutAmmo);
   }
 
   private spawnEnemies(count: number): void {
-    if (!this.arena) return;
-    const archetypes: EnemyArchetype[] = ['breacher', 'marksman', 'heavy', 'breacher', 'marksman', 'heavy', 'breacher'];
-    const callsigns = ['KARA-1', 'BOZ-2', 'TUNG-3', 'DEMIR-4', 'ALPER-5', 'KAGAN-6', 'SUNGUR-7'];
-
-    for (let i = 0; i < count; i++) {
-      const sp = this.arena.enemySpawns[i % this.arena.enemySpawns.length];
-      const arch = archetypes[i % archetypes.length];
-      const id = `enemy_${i}_${Date.now()}`;
-      const model = buildOperatorModel(arch, id, this.mats);
-      const jitterX = (Math.random() - 0.5) * 2.2;
-      const jitterZ = (Math.random() - 0.5) * 2.2;
-      const x = sp.x + jitterX;
-      const z = sp.z + jitterZ;
-      model.root.position.set(x, sp.y, z);
-      this.scene.add(model.root);
-
-      const maxHp = arch === 'heavy' ? 145 : arch === 'marksman' ? 85 : 100;
-      this.enemies.push({
-        id,
-        callsign: callsigns[i % callsigns.length],
-        archetype: arch,
-        root: model.root,
-        headMesh: model.headMesh,
-        bodyMesh: model.bodyMesh,
-        visorMat: model.visorMat,
-        leftLeg: model.leftLeg,
-        rightLeg: model.rightLeg,
-        weaponPivot: model.weaponPivot,
-        telegraphLaser: model.telegraphLaser,
-        x,
-        y: sp.y,
-        z,
-        yaw: Math.atan2(this.px - x, this.pz - z),
-        hp: maxHp,
-        maxHp,
-        alive: true,
-        koTimer: 0,
-        hitFlashTimer: 0,
-        stunTimer: 0,
-        state: 'patrol',
-        // Opening grace so game survives first few seconds cleanly without instant spawn-death
-        stateTimer: 2.2 + i * 0.55,
-        burstRemaining: 0,
-        fireCooldown: 0.4,
-        patrolTargetX: x + (Math.random() - 0.5) * 14,
-        patrolTargetZ: z + (Math.random() - 0.5) * 14,
-        walkPhase: Math.random() * Math.PI * 2,
-        respawnTimer: 0,
-        alertLevel: 0,
-        coverX: x,
-        coverZ: z,
-        peekX: x,
-        peekZ: z,
-        hasCover: false,
-        coverTimer: 0,
-        postureY: 1,
-        investigateX: x,
-        investigateZ: z,
-      });
-    }
+    spawnEnemies(this.lifecycleContext, count);
   }
 
   private getActiveWeaponId(): WeaponId {
@@ -1854,65 +1370,19 @@ export class SentinelsEngine {
   }
 
   private finishOtukenRound(playerWon: boolean, objBonus: boolean): void {
-    this.economy = resolveRoundEconomy(this.economy, playerWon, this.roundElims, objBonus);
-    this.playerScore = this.economy.playerRounds;
-    this.enemyScore = this.economy.enemyRounds;
-
-    const target = GAME_MODES.otuken_5v5.targetScore;
-    if (this.economy.playerRounds >= target) {
-      this.triggerMatchEnd(true);
-      return;
-    }
-    if (this.economy.enemyRounds >= target) {
-      this.triggerMatchEnd(false);
-      return;
-    }
-
-    this.roundPhase = 'end';
-    this.phaseTimer = 3.2;
-    this.showBanner('UI_HUD_PHASE_END');
-    this.audio.playOutcomeSting(playerWon);
-    this.pushHudSnapshot();
+    finishOtukenRound(this.lifecycleContext, playerWon, objBonus);
   }
 
   private triggerMatchEnd(victory: boolean): void {
-    if (this.pendingOutcome) return;
-    this.pendingOutcome = victory ? 'victory' : 'defeat';
-    this.defeatDelayTimer = victory ? 0.25 : 0.55; // Brief dramatic beat before end modal
-    this.audio.playOutcomeSting(victory);
+    triggerMatchEnd(this.lifecycleContext, victory);
   }
 
   private finalizeMatchEnd(): void {
-    const victory = this.pendingOutcome === 'victory';
-    this.pendingOutcome = null;
-    this.phase = 'gameover';
-    this.audio.setAmbientPaused(true);
-    this.heldKeys.clear();
-    this.mouseFireHeld = false;
-    this.mouseAdsHeld = false;
-    if (document.pointerLockElement) {
-      document.exitPointerLock?.();
-    }
-    document.body.dataset.state = 'gameover';
-    this.callbacks.onPhaseChange('gameover');
-    this.callbacks.onMatchEnd({
-      victory,
-      eliminations: this.eliminations,
-      headshots: this.headshots,
-      shotsFired: this.shotsFired,
-      shotsHit: this.shotsHit,
-      damageDealt: Math.round(this.damageDealt),
-      playerRounds: this.playerScore,
-      enemyRounds: this.enemyScore,
-      score: this.score,
-      elapsedSec: Math.round(this.matchElapsed),
-      mode: this.mode,
-    });
+    finalizeMatchEnd(this.lifecycleContext);
   }
 
   private showBanner(key: LocalizationKey): void {
-    this.bannerKey = key;
-    this.bannerTimer = 3.2;
+    showBanner(this.lifecycleContext, key);
   }
 
   // --- Simulation Step ---
@@ -2484,30 +1954,11 @@ export class SentinelsEngine {
   }
 
   private getCurrentCallout(): LocalizationKey {
-    if (!this.arena) return 'MAP_SILK_CITADEL_NAME';
-    for (const z of this.arena.calloutZones) {
-      if (Math.hypot(this.px - z.x, this.pz - z.z) <= z.r) {
-        return z.nameKey;
-      }
-    }
-    return GAME_MODES[this.mode].mapNameKey;
+    return getCurrentCallout(this.lifecycleContext);
   }
 
   private getInteractPromptKey(): LocalizationKey | null {
-    const inter = this.getNearInteractable();
-    if (!inter) return null;
-    if (inter.type === 'site_a' || inter.type === 'site_b') {
-      if (this.mode !== 'otuken_5v5') return null;
-      if (!this.bombPlanted) return 'UI_HUD_PLANT_PROMPT';
-      return canPlayerDefuseBomb(this.bombPlanted, this.bombPlantedByPlayer)
-        ? 'UI_HUD_DEFUSE_PROMPT'
-        : 'UI_HUD_DEFEND_CORE';
-    }
-    if (inter.type === 'zipline_a' || inter.type === 'zipline_b') return 'UI_HUD_ZIPLINE_PROMPT';
-    if (inter.type === 'breaker') return this.powerOut ? null : 'UI_HUD_SWITCH_PROMPT';
-    if (inter.type === 'extract') return 'UI_HUD_EXTRACT_PROMPT';
-    if (inter.type === 'loot') return 'UI_HUD_LOOT_PROMPT';
-    return null;
+    return getInteractPromptKey(this.lifecycleContext);
   }
 
   private pushHudSnapshot(): void {
@@ -2887,5 +2338,13 @@ export class SentinelsEngine {
    */
   private get movementContext(): MovementContext {
     return this as unknown as MovementContext;
+  }
+
+  /**
+   * Structural view of this engine for the extracted module. Same rationale as the
+   * other context getters: a single documented narrowing keeps encapsulation intact.
+   */
+  private get lifecycleContext(): MatchContext {
+    return this as unknown as MatchContext;
   }
 }
