@@ -58,7 +58,6 @@ import {
   buildTurretModel,
   buildWeaponViewmodel,
   createVolumetricSmokeMaterial,
-  type VolumetricSmokeHandle,
 } from './models';
 import {
   buildArena,
@@ -109,7 +108,6 @@ import {
   computeBlastFalloff,
   computeLaserSpreadMultiplier,
   evaluateBarrelDamage,
-  type HazardBarrelState,
 } from './tacticalEnvironment';
 import type {
   ComputedWeaponStats,
@@ -117,9 +115,7 @@ import type {
   FireMode,
   GameModeId,
   GamePhase,
-  HudSnapshot,
   KillFeedEntry,
-  MatchStatsSnapshot,
   OperatorId,
   RadarBlip,
   RoundEconomyState,
@@ -129,174 +125,41 @@ import type {
   WeaponId,
   WeaponLoadout,
 } from './types';
+import { detectSoftwareWebGL, toVec4Node } from './engineUtils';
+import type {
+  ActiveProjectile,
+  ActiveSmoke,
+  ActiveTurret,
+  DebrisPiece,
+  EnemyActor,
+  EngineCallbacks,
+  GraphicsQuality,
+  GraphicsSettings,
+  HazardBarrelRuntime,
+  ParticleSlot,
+  ShellSlot,
+} from './engineTypes';
+import {
+  _color,
+  _decalNormal,
+  _decalSpin,
+  _decalUp,
+  _dir,
+  _euler,
+  _forward,
+  _laserRail,
+  _laserTarget,
+  _mat4,
+  _normalMat3,
+  _quat,
+  _right,
+  _scale,
+  _v1,
+  _v2,
+  _v3,
+} from './engineScratch';
 
-interface HazardBarrelRuntime {
-  state: HazardBarrelState;
-  group: THREE.Group;
-  hitMesh: THREE.Mesh;
-  uHeat: { value: number };
-  sparkTimer: number;
-}
-
-// Scratch vectors allocated once outside the 60Hz loop (zero GC)
-const _v1 = new THREE.Vector3();
-const _v2 = new THREE.Vector3();
-const _v3 = new THREE.Vector3();
-const _dir = new THREE.Vector3();
-const _forward = new THREE.Vector3();
-const _right = new THREE.Vector3();
-const _laserRail = new THREE.Vector3();
-const _laserTarget = new THREE.Vector3();
-const _mat4 = new THREE.Matrix4();
-const _quat = new THREE.Quaternion();
-const _euler = new THREE.Euler();
-const _scale = new THREE.Vector3();
-const _color = new THREE.Color();
-const _decalNormal = new THREE.Vector3();
-const _decalUp = new THREE.Vector3(0, 0, 1);
-const _decalSpin = new THREE.Quaternion();
-const _normalMat3 = new THREE.Matrix3();
-
-interface EnemyActor {
-  id: string;
-  callsign: string;
-  archetype: EnemyArchetype;
-  root: THREE.Group;
-  headMesh: THREE.Mesh;
-  bodyMesh: THREE.Mesh;
-  visorMat: THREE.MeshPhysicalNodeMaterial;
-  leftLeg: THREE.Mesh;
-  rightLeg: THREE.Mesh;
-  weaponPivot: THREE.Group;
-  telegraphLaser: THREE.Mesh;
-  x: number;
-  y: number;
-  z: number;
-  yaw: number;
-  hp: number;
-  maxHp: number;
-  alive: boolean;
-  koTimer: number; // 0.4s KO topple transition
-  hitFlashTimer: number;
-  stunTimer: number;
-  state: 'patrol' | 'investigate' | 'taking_cover' | 'in_cover' | 'telegraph' | 'firing' | 'flank';
-  stateTimer: number;
-  burstRemaining: number;
-  fireCooldown: number;
-  patrolTargetX: number;
-  patrolTargetZ: number;
-  walkPhase: number;
-  respawnTimer: number;
-  alertLevel: number;
-  coverX: number;
-  coverZ: number;
-  peekX: number;
-  peekZ: number;
-  hasCover: boolean;
-  coverTimer: number;
-  postureY: number;
-  investigateX: number;
-  investigateZ: number;
-}
-
-interface ActiveProjectile {
-  active: boolean;
-  pos: THREE.Vector3;
-  vel: THREE.Vector3;
-  damage: number;
-  headshotMult: number;
-  life: number;
-  fromPlayer: boolean;
-  mesh: THREE.Mesh;
-}
-
-interface ActiveSmoke {
-  group: THREE.Group;
-  mat: VolumetricSmokeHandle;
-  x: number;
-  z: number;
-  radius: number;
-  life: number;
-  cutoutTimer: number; // 2.5s blast clearing hole
-}
-
-interface ActiveTurret {
-  root: THREE.Group;
-  headPivot: THREE.Group;
-  x: number;
-  y: number;
-  z: number;
-  hp: number;
-  life: number;
-  fireCooldown: number;
-}
-
-interface ParticleSlot {
-  active: boolean;
-  pos: THREE.Vector3;
-  vel: THREE.Vector3;
-  life: number;
-  maxLife: number;
-  size: number;
-}
-
-interface DebrisPiece {
-  mesh: THREE.Mesh;
-  vel: THREE.Vector3;
-  rotVel: THREE.Vector3;
-  life: number;
-  maxLife: number;
-}
-
-interface ShellSlot {
-  active: boolean;
-  pos: THREE.Vector3;
-  vel: THREE.Vector3;
-  rot: THREE.Euler;
-  rotVel: THREE.Vector3;
-  life: number;
-  bounced: boolean;
-}
-
-export type GraphicsQuality = 'ultra' | 'high' | 'balanced';
-
-export interface GraphicsSettings {
-  quality: GraphicsQuality;
-  renderScale: number;
-  volumetrics: boolean;
-}
-
-export interface EngineCallbacks {
-  onHudUpdate: (snapshot: HudSnapshot) => void;
-  onPhaseChange: (phase: GamePhase) => void;
-  onMatchEnd: (stats: MatchStatsSnapshot) => void;
-  onBuyMenuToggle: (open: boolean) => void;
-}
-
-function detectSoftwareWebGL(): boolean {
-  try {
-    const gl = document.createElement('canvas').getContext('webgl2');
-    if (!gl) return true;
-    const ext = gl.getExtension('WEBGL_debug_renderer_info');
-    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-    const gpu = String(gl.getParameter(param));
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-  } catch {
-    return true;
-  }
-}
-
-/**
- * TSL's `chromaticAberration()` addon builds a vec4 node at runtime, but @types/three
- * declares the addon class only against the untyped Node base (it predates the generic
- * Node<"vec4"> typings). This keeps the single unavoidable narrowing in one documented
- * place so the pipeline body stays fully type-checked and a future @types update only
- * needs this helper touched.
- */
-function toVec4Node(node: ReturnType<typeof chromaticAberration>): THREE.Node<'vec4'> {
-  return node as unknown as THREE.Node<'vec4'>;
-}
+export type { EngineCallbacks, GraphicsQuality, GraphicsSettings } from './engineTypes';
 
 export class SentinelsEngine {
   private container: HTMLElement;
