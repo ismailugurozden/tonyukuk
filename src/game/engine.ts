@@ -246,6 +246,11 @@ import {
   getInteractPromptKey,
   type MatchContext,
 } from './matchLifecycle';
+import {
+  updateModeRulesAndInteractables,
+  updateTitleFlyover,
+  type ModeRulesContext,
+} from './modeRules';
 
 export type { EngineCallbacks, GraphicsQuality, GraphicsSettings } from './engineTypes';
 
@@ -1546,19 +1551,7 @@ export class SentinelsEngine {
   }
 
   private updateTitleFlyover(dt: number): void {
-    if (!this.arena) return;
-    this.flyoverAngle += dt * 0.14;
-    const r = this.arena.flyoverRadius;
-    const cx = this.arena.flyoverCenter.x;
-    const cy = this.arena.flyoverCenter.y;
-    const cz = this.arena.flyoverCenter.z;
-    this.camera.position.set(
-      cx + Math.sin(this.flyoverAngle) * r,
-      cy + 7.5 + Math.sin(this.flyoverAngle * 1.6) * 1.6,
-      cz + Math.cos(this.flyoverAngle) * r
-    );
-    this.camera.lookAt(cx, cy - 1.2, cz);
-    this.weaponMount.visible = false;
+    updateTitleFlyover(this.modeContext, dt);
   }
 
   private updatePlayerMovement(dt: number): void {
@@ -1684,191 +1677,7 @@ export class SentinelsEngine {
   }
 
   private updateModeRulesAndInteractables(dt: number): void {
-    if (!this.arena) return;
-
-    // 1. Ötüken Muhafızı 5v5 Round State Machine & Bomb Timer
-    if (this.mode === 'otuken_5v5') {
-      if (this.roundPhase === 'buy') {
-        this.phaseTimer -= dt;
-        if (this.phaseTimer <= 0) {
-          this.roundPhase = 'active';
-          this.phaseTimer = 115;
-          if (this.buyMenuOpen) {
-            this.setBuyMenuOpen(false);
-            this.callbacks.onBuyMenuToggle(false);
-          }
-          this.pushHudSnapshot();
-        }
-      } else if (this.roundPhase === 'active') {
-        this.phaseTimer -= dt;
-        if (this.phaseTimer <= 0) {
-          this.finishOtukenRound(false, false);
-        }
-      } else if (this.roundPhase === 'planted') {
-        this.bombTimer -= dt;
-        this.bombBeepAcc += dt;
-        const beepInterval = this.bombTimer < 10 ? 0.35 : 0.95;
-        if (this.bombBeepAcc >= beepInterval) {
-          this.bombBeepAcc = 0;
-          this.audio.playBombBeep(this.bombTimer < 10);
-        }
-        if (this.bombTimer <= 0) {
-          this.audio.playExplosion();
-          this.finishOtukenRound(this.bombPlantedByPlayer, true);
-        }
-      } else if (this.roundPhase === 'end') {
-        this.phaseTimer -= dt;
-        if (this.phaseTimer <= 0) {
-          this.startRoundOrSession(true);
-        }
-      }
-    }
-
-    // 2. Steppe Siege BR 6-Phase EMP Circle + Orkhon Dam Phase-3 Floodgates
-    if (this.mode === 'steppe_br') {
-      const emp = evaluateEmpRing(this.matchElapsed);
-      this.empPhase = emp.phase;
-      this.empSpecRadius = emp.specRadius;
-      this.empArenaRadius = emp.arenaRadius;
-
-      if (this.arena.empRingMesh) {
-        this.arena.empRingMesh.scale.set(emp.arenaRadius, 1, emp.arenaRadius);
-      }
-
-      if (emp.damOpened && !this.damOpened) {
-        this.damOpened = true;
-        if (this.arena.damGateCollider) {
-          this.arena.damGateCollider.disabled = true;
-        }
-        this.showBanner('UI_HUD_DAM_OPEN');
-        this.audio.playExplosion();
-      }
-      if (this.damOpened && this.arena.damGateMesh) {
-        this.arena.damGateMesh.position.y = THREE.MathUtils.damp(
-          this.arena.damGateMesh.position.y,
-          10.2,
-          2.2,
-          dt
-        );
-      }
-
-      const distFromCenter = Math.hypot(this.px, this.pz);
-      if (distFromCenter > emp.arenaRadius) {
-        this.empDmgAcc += emp.damagePerSec * dt;
-        if (this.empDmgAcc >= 1) {
-          const tick = Math.floor(this.empDmgAcc);
-          this.empDmgAcc -= tick;
-          this.applyDamageToPlayer(tick, true);
-        }
-      }
-    }
-
-    // 3. Altai Vault 45s Blackout Timer
-    if (this.mode === 'caravan_extraction' && this.powerOut) {
-      this.powerTimer -= dt;
-      if (this.powerTimer <= 0) {
-        this.powerOut = false;
-        for (const l of this.arena.vaultLights) l.intensity = 34;
-        this.arena.godRayGroup.visible = this.graphicsSettings.volumetrics;
-        this.pushHudSnapshot();
-      }
-    }
-
-    // 4. Hold-to-Plant / Hold-to-Defuse for 5v5 Data Core Sites (prevents instant self-defusal!)
-    const inter = this.getNearInteractable();
-    const holdingE = this.heldKeys.has('KeyE') && !this.buyMenuOpen;
-    const onBombSite =
-      this.mode === 'otuken_5v5' &&
-      inter !== null &&
-      (inter.type === 'site_a' || inter.type === 'site_b');
-
-    if (onBombSite && !this.bombPlanted && (this.roundPhase === 'active' || this.roundPhase === 'buy')) {
-      this.plantProgress = advanceHoldProgress(this.plantProgress, dt, BOMB_PLANT_SEC, holdingE);
-      if (this.plantProgress >= 1) {
-        this.plantProgress = 0;
-        this.bombPlanted = true;
-        this.bombPlantedByPlayer = true;
-        this.bombX = inter.x;
-        this.bombZ = inter.z;
-        this.roundPhase = 'planted';
-        this.bombTimer = BOMB_FUSE_SEC;
-        this.audio.playBombBeep(true);
-        this.showBanner('UI_HUD_PHASE_PLANTED');
-
-        // Place visible glowing Data Core unit on the site pad
-        if (this.bombMesh) {
-          this.scene.remove(this.bombMesh);
-          this.disposeObject3D(this.bombMesh);
-        }
-        const coreGroup = new THREE.Group();
-        const casing = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.24, 0.34), this.mats.obsidianMetal);
-        casing.position.y = 0.14;
-        coreGroup.add(casing);
-        const beacon = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.08, 0.18), this.mats.bronzeEmissive);
-        beacon.position.y = 0.29;
-        coreGroup.add(beacon);
-        coreGroup.position.set(inter.x, 0.08, inter.z);
-        this.scene.add(coreGroup);
-        this.bombMesh = coreGroup;
-        this.pushHudSnapshot();
-      }
-    } else if (onBombSite && canPlayerDefuseBomb(this.bombPlanted, this.bombPlantedByPlayer)) {
-      const defuseSec = getDefuseDuration(this.economy.hasDefuseKit);
-      this.plantProgress = advanceHoldProgress(this.plantProgress, dt, defuseSec, holdingE);
-      if (this.plantProgress >= 1) {
-        this.plantProgress = 0;
-        this.score += defuseSec <= 3.5 ? 400 : 300;
-        this.finishOtukenRound(true, true);
-      }
-    } else {
-      this.plantProgress = 0;
-    }
-
-    // 5. Instant Interactables ([E] Zipline / Breaker / Loot / Extract)
-    if (inter && this.justPressed.has('KeyE')) {
-      if (inter.type === 'zipline_a' || inter.type === 'zipline_b') {
-        this.ziplineActive = true;
-        this.ziplineT = 0;
-        this.ziplineFrom.set(this.px, this.py, this.pz);
-        this.ziplineTo.set(inter.targetX ?? 0, inter.targetY ?? 0, inter.targetZ ?? 0);
-        this.audio.playAbility(620, 1280);
-      } else if (inter.type === 'breaker' && !this.powerOut) {
-        this.powerOut = true;
-        this.powerTimer = 45;
-        for (const l of this.arena.vaultLights) l.intensity = 1.5;
-        this.arena.godRayGroup.visible = false;
-        for (const e of this.enemies) {
-          if (e.alive) e.stunTimer = Math.max(e.stunTimer, 4.0);
-        }
-        this.showBanner('UI_HUD_POWER_OUT');
-        this.audio.playExplosion();
-      } else if (inter.type === 'loot') {
-        inter.used = true;
-        this.armor = 100;
-        this.maxArmor = 100;
-        this.economy.armorTier = 4;
-        this.platesCount = Math.min(4, this.platesCount + 2);
-        this.smokesCount = Math.min(3, this.smokesCount + 1);
-        this.score += 200;
-        this.resetAmmoPools();
-        this.audio.playAbility(500, 1020);
-      } else if (inter.type === 'extract') {
-        this.extractProgress = Math.min(1, this.extractProgress + 0.34);
-        this.audio.playAbility(480, 880);
-        if (this.extractProgress >= 1) {
-          this.triggerMatchEnd(true);
-        }
-      }
-      this.pushHudSnapshot();
-    }
-
-    // Continuous Extraction hold when standing inside Altai Helipad
-    if (this.mode === 'caravan_extraction' && inter && inter.type === 'extract') {
-      this.extractProgress = Math.min(1, this.extractProgress + dt * 0.22);
-      if (this.extractProgress >= 1) {
-        this.triggerMatchEnd(true);
-      }
-    }
+    updateModeRulesAndInteractables(this.modeContext, dt);
   }
 
   private updateEnemies(dt: number): void {
@@ -2346,5 +2155,13 @@ export class SentinelsEngine {
    */
   private get lifecycleContext(): MatchContext {
     return this as unknown as MatchContext;
+  }
+
+  /**
+   * Structural view of this engine for the extracted module. Same rationale as the
+   * other context getters: a single documented narrowing keeps encapsulation intact.
+   */
+  private get modeContext(): ModeRulesContext {
+    return this as unknown as ModeRulesContext;
   }
 }

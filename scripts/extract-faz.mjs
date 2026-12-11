@@ -243,8 +243,13 @@ for (const m of [...usedMembers].sort()) {
     // numeric tuning knob).
     const signature = head
       .replace(/^  (?:private|public|protected) (?:async )?/, '')
-      .replace(/([A-Za-z0-9_$]+)(\??):\s*([^,)=]+)=\s*[^,)]+/g, '$1?: $3')
-      .replace(/([A-Za-z0-9_$]+)\s*=\s*[^,)]+/g, '$1?: number');
+      .replace(/([A-Za-z0-9_$]+)(\??):\s*([^,)=]+)=\s*([^,)]+)/g, (_m, n, _q, ty) => `${n}?: ${ty.trim()}`)
+      .replace(
+        /([A-Za-z0-9_$]+)\s*=\s*(true|false)\b/g,
+        (_m, n) => `${n}?: boolean`
+      )
+      .replace(/([A-Za-z0-9_$]+)\s*=\s*(-?\d+(?:\.\d+)?)\b/g, (_m, n) => `${n}?: number`)
+      .replace(/([A-Za-z0-9_$]+)\s*=\s*'([^']*)'/g, (_m, n) => `${n}?: string`);
     ifaceLines.push('  ' + signature + ';');
   } else if (info.kind === 'getter') {
     ifaceLines.push(`  readonly ${m}: unknown;`);
