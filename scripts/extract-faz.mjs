@@ -253,6 +253,13 @@ for (const m of [...usedMembers].sort()) {
     ifaceLines.push('  ' + signature + ';');
   } else if (info.kind === 'getter') {
     ifaceLines.push(`  readonly ${m}: unknown;`);
+  } else if (info.kind === 'arrow') {
+    // Arrow properties are function-typed members inside an interface, never
+    // `name = (...) => ...`.
+    const decl = info.decl;
+    const arrowSig = /\(([^)]*)\)\s*=>/.exec(decl);
+    const params = arrowSig ? arrowSig[1].trim() : '';
+    ifaceLines.push(`  ${m}: (${params}) => void;`);
   }
 }
 ifaceLines.push('}');

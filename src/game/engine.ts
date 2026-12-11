@@ -260,6 +260,13 @@ import {
 import { updateTurret, type TurretContext } from './turretRuntime';
 import { updateWeaponsAndAbility, type WeaponsTickContext } from './weaponsTick';
 import { update, type EngineLoopContext } from './engineLoop';
+import {
+  bindEvents,
+  configureRenderer,
+  dispose,
+  disposeObject3D,
+  type EngineTeardownContext,
+} from './engineTeardown';
 
 export type { EngineCallbacks, GraphicsQuality, GraphicsSettings } from './engineTypes';
 
@@ -689,22 +696,7 @@ export class SentinelsEngine {
   }
 
   private configureRenderer(w: number, h: number): void {
-    const baseDpr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2);
-    const effectiveDpr = Math.max(0.65, baseDpr * this.graphicsSettings.renderScale);
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = this.currentSkyConfig?.exposure ?? 1.12;
-    this.renderer.setPixelRatio(effectiveDpr);
-    this.renderer.shadowMap.enabled =
-      !this.isSoftwareGl && this.graphicsSettings.quality !== 'balanced';
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
-    this.renderer.setSize(w, h);
-
-    this.container.innerHTML = '';
-    this.container.appendChild(this.renderer.domElement);
-    this.renderer.domElement.style.display = 'block';
-    this.renderer.domElement.style.width = '100%';
-    this.renderer.domElement.style.height = '100%';
+    configureRenderer(this.teardownContext, w, h);
   }
 
   private async initRendererAsync(w: number, h: number): Promise<void> {
@@ -1046,27 +1038,7 @@ export class SentinelsEngine {
   }
 
   private disposeObject3D(root: THREE.Object3D): void {
-    const disposedGeos = new Set<THREE.BufferGeometry>();
-    const disposedMats = new Set<THREE.Material>();
-    root.traverse((obj) => {
-      const renderable = obj as THREE.Mesh;
-      if (renderable.geometry && !this.sharedGeos.has(renderable.geometry) && !disposedGeos.has(renderable.geometry)) {
-        disposedGeos.add(renderable.geometry);
-        renderable.geometry.dispose();
-      }
-      const mat = renderable.material;
-      if (Array.isArray(mat)) {
-        for (const m of mat) {
-          if (m && !this.mats.sharedMaterials.has(m) && !disposedMats.has(m)) {
-            disposedMats.add(m);
-            m.dispose();
-          }
-        }
-      } else if (mat && !this.mats.sharedMaterials.has(mat) && !disposedMats.has(mat)) {
-        disposedMats.add(mat);
-        mat.dispose();
-      }
-    });
+    disposeObject3D(this.teardownContext, root);
   }
 
   // --- Public API for React UI ---
@@ -1181,25 +1153,7 @@ export class SentinelsEngine {
   }
 
   private bindEvents(): void {
-    window.addEventListener('keydown', this.onKeyDown);
-    window.addEventListener('keyup', this.onKeyUp);
-    window.addEventListener('mousedown', this.onMouseDown);
-    window.addEventListener('mouseup', this.onMouseUp);
-    window.addEventListener('mousemove', this.onMouseMove);
-    window.addEventListener('contextmenu', this.onContextMenu);
-    window.addEventListener('blur', this.onWindowBlur);
-    document.addEventListener('pointerlockchange', this.onPointerLockChange);
-    document.addEventListener('visibilitychange', this.onVisibilityChange);
-
-    this.resizeObserver = new ResizeObserver(() => {
-      if (this.disposed) return;
-      const w = Math.max(320, this.container.clientWidth || window.innerWidth);
-      const h = Math.max(240, this.container.clientHeight || window.innerHeight);
-      this.camera.aspect = w / h;
-      this.camera.updateProjectionMatrix();
-      this.renderer.setSize(w, h);
-    });
-    this.resizeObserver.observe(this.container);
+    bindEvents(this.teardownContext);
   }
 
   // --- Combat, Weapons & Abilities ---
@@ -1474,120 +1428,7 @@ export class SentinelsEngine {
   };
 
   public dispose(): void {
-    this.disposed = true;
-    cancelAnimationFrame(this.frameId);
-    clearTimeout(this.frameId);
-    window.removeEventListener('keydown', this.onKeyDown);
-    window.removeEventListener('keyup', this.onKeyUp);
-    window.removeEventListener('mousedown', this.onMouseDown);
-    window.removeEventListener('mouseup', this.onMouseUp);
-    window.removeEventListener('mousemove', this.onMouseMove);
-    window.removeEventListener('contextmenu', this.onContextMenu);
-    window.removeEventListener('blur', this.onWindowBlur);
-    document.removeEventListener('pointerlockchange', this.onPointerLockChange);
-    document.removeEventListener('visibilitychange', this.onVisibilityChange);
-    this.resizeObserver?.disconnect();
-    this.clearDynamicWorldObjects();
-    if (this.arena) {
-      this.scene.remove(this.arena.group);
-      this.disposeObject3D(this.arena.group);
-      this.arena = null;
-    }
-    if (this.viewmodelObj) {
-      this.weaponMount.remove(this.viewmodelObj.root);
-      this.disposeObject3D(this.viewmodelObj.root);
-      this.viewmodelObj = null;
-    }
-    if (this.shieldMesh) {
-      this.camera.remove(this.shieldMesh);
-      this.disposeObject3D(this.shieldMesh);
-      this.shieldMesh = null;
-    }
-    for (const tr of this.tracerPool) {
-      this.scene.remove(tr.line);
-      tr.line.geometry.dispose();
-      tr.mat.dispose();
-    }
-    this.tracerPool = [];
-    for (const p of this.projectiles) {
-      this.scene.remove(p.mesh);
-    }
-    if (this.projectiles.length > 0) {
-      this.projectiles[0].mesh.geometry.dispose();
-      (this.projectiles[0].mesh.material as THREE.Material).dispose();
-      this.projectiles = [];
-    }
-    if (this.particleMesh) {
-      this.scene.remove(this.particleMesh);
-      this.particleMesh.geometry.dispose();
-      (this.particleMesh.material as THREE.Material).dispose();
-    }
-    if (this.ambientDust) {
-      this.scene.remove(this.ambientDust);
-      this.ambientDust.geometry.dispose();
-      (this.ambientDust.material as THREE.Material).dispose();
-    }
-    if (this.shellMesh) {
-      this.scene.remove(this.shellMesh);
-      this.shellMesh.geometry.dispose();
-    }
-    if (this.decalMesh) {
-      this.scene.remove(this.decalMesh);
-      this.decalMesh.geometry.dispose();
-      (this.decalMesh.material as THREE.Material).dispose();
-    }
-    if (this.pingBeacon) {
-      this.scene.remove(this.pingBeacon);
-      this.pingBeacon.geometry.dispose();
-      (this.pingBeacon.material as THREE.Material).dispose();
-    }
-    if (this.muzzlePointLight) {
-      this.camera.remove(this.muzzlePointLight);
-    }
-    if (this.flashlightSpot) {
-      this.camera.remove(this.flashlightSpot);
-    }
-    if (this.flashlightTarget) {
-      this.camera.remove(this.flashlightTarget);
-    }
-    if (this.flashlightCone) {
-      this.camera.remove(this.flashlightCone);
-      this.flashlightCone.geometry.dispose();
-      (this.flashlightCone.material as THREE.Material).dispose();
-    }
-    if (this.laserBeamMesh) {
-      this.scene.remove(this.laserBeamMesh);
-      this.laserBeamMesh.geometry.dispose();
-      (this.laserBeamMesh.material as THREE.Material).dispose();
-    }
-    if (this.laserDotMesh) {
-      this.scene.remove(this.laserDotMesh);
-      this.laserDotMesh.geometry.dispose();
-      (this.laserDotMesh.material as THREE.Material).dispose();
-    }
-    if (this.blastPointLight) {
-      this.scene.remove(this.blastPointLight);
-    }
-    if (this.sky) {
-      this.scene.remove(this.sky);
-      this.sky.geometry.dispose();
-      (this.sky.material as THREE.Material).dispose();
-    }
-    this.plankGeo.dispose();
-    if (this.envTexture) {
-      this.envTexture.dispose();
-      this.envTexture = null;
-    }
-    this.renderPipeline?.dispose();
-    this.mats.disposeAll();
-    this.audio.dispose();
-    if (this.rendererReady) {
-      try {
-        this.renderer.dispose();
-      } catch {
-        // Ignore teardown warnings on uninitialized backend
-      }
-    }
+    dispose(this.teardownContext);
   }
 
   /**
@@ -1660,5 +1501,13 @@ export class SentinelsEngine {
    */
   private get loopContext(): EngineLoopContext {
     return this as unknown as EngineLoopContext;
+  }
+
+  /**
+   * Structural view of this engine for the extracted module. Same rationale as the
+   * other context getters: a single documented narrowing keeps encapsulation intact.
+   */
+  private get teardownContext(): EngineTeardownContext {
+    return this as unknown as EngineTeardownContext;
   }
 }
