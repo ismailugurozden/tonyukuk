@@ -161,6 +161,19 @@ import {
   type TracerSlot,
   type VfxContext,
 } from './vfxParticles';
+import {
+  handleContextMenu,
+  handleKeyDown,
+  handleKeyUp,
+  handleMouseDown,
+  handleMouseMove,
+  handleMouseUp,
+  handlePointerLockChange,
+  handleVisibilityChange,
+  handleWindowBlur,
+  isModalInputActive as isTargetInsideModal,
+  type InputContext,
+} from './engineInput';
 
 export type { EngineCallbacks, GraphicsQuality, GraphicsSettings } from './engineTypes';
 
@@ -900,6 +913,14 @@ export class SentinelsEngine {
    */
   private get vfxContext(): VfxContext {
     return this as unknown as VfxContext;
+  }
+
+  /**
+   * Structural view of this engine for the extracted input module. Same rationale as
+   * `vfxContext`: one documented narrowing instead of loosening field visibility.
+   */
+  private get inputContext(): InputContext {
+    return this as unknown as InputContext;
   }
 
   private triggerTacticalPing(): void {
@@ -1643,198 +1664,21 @@ export class SentinelsEngine {
   }
 
   // --- Input Binding ---
-  private onKeyDown = (e: KeyboardEvent) => {
-    if (e.repeat) return;
-    const code = e.code;
+  private onKeyDown = (e: KeyboardEvent) => handleKeyDown(this.inputContext, e);
 
-    if (this.phase === 'title') {
-      if ((code === 'Enter' || code === 'Space') && !this.isModalInputActive(e.target)) {
-        e.preventDefault();
-        this.startMatch();
-      }
-      return;
-    }
+  private onKeyUp = (e: KeyboardEvent) => handleKeyUp(this.inputContext, e);
 
-    if (code === 'Escape' || code === 'KeyP') {
-      e.preventDefault();
-      if (this.buyMenuOpen) {
-        this.setBuyMenuOpen(false);
-        this.callbacks.onBuyMenuToggle(false);
-      } else if (this.phase === 'playing') {
-        this.pauseGame();
-      } else if (this.phase === 'paused') {
-        this.resumeGame();
-      }
-      return;
-    }
+  private onMouseDown = (e: MouseEvent) => handleMouseDown(this.inputContext, e);
 
-    if (this.phase !== 'playing') return;
+  private onMouseUp = (e: MouseEvent) => handleMouseUp(this.inputContext, e);
 
-    if (code === 'KeyB' && this.mode === 'otuken_5v5') {
-      e.preventDefault();
-      const next = !this.buyMenuOpen;
-      this.setBuyMenuOpen(next);
-      this.callbacks.onBuyMenuToggle(next);
-      return;
-    }
+  private onMouseMove = (e: MouseEvent) => handleMouseMove(this.inputContext, e);
 
-    if (this.buyMenuOpen) return;
+  private onPointerLockChange = () => handlePointerLockChange(this.inputContext);
 
-    this.heldKeys.add(code);
-    this.justPressed.add(code);
+  private onContextMenu = (e: MouseEvent) => handleContextMenu(this.inputContext, e);
 
-    if (code === 'Space') {
-      e.preventDefault();
-      this.jumpBufferTimer = 0.13;
-    } else if (code === 'Digit1') {
-      this.switchSlot(1);
-    } else if (code === 'Digit2') {
-      this.switchSlot(2);
-    } else if (code === 'Digit3') {
-      this.switchSlot(3);
-    } else if (code === 'KeyR') {
-      this.startReload();
-    } else if (code === 'KeyX') {
-      this.triggerOperatorAbility();
-    } else if (code === 'KeyG') {
-      this.throwVolumetricSmoke();
-    } else if (code === 'KeyF') {
-      this.throwFlashbang();
-    } else if (code === 'Digit4') {
-      this.equipArmorPlate();
-    } else if (code === 'KeyV' && GAME_MODES[this.mode].allowTpp) {
-      this.cameraMode = this.cameraMode === 'fpp' ? 'tpp' : 'fpp';
-      if (this.tppAvatar) this.tppAvatar.visible = this.cameraMode === 'tpp';
-      this.weaponMount.visible = this.cameraMode === 'fpp';
-      this.pushHudSnapshot();
-    } else if (code === 'KeyT' && this.mode === 'raid_6v6') {
-      this.triggerScorestreak();
-    } else if (code === 'KeyC') {
-      this.tryStartSlide();
-    } else if (code === 'KeyI') {
-      if (!this.reloading && !this.mouseAdsHeld && this.plateTimer <= 0 && !this.ziplineActive) {
-        this.inspectTimer = this.inspectDuration;
-      }
-    } else if (code === 'KeyZ') {
-      this.cycleActiveFireMode();
-    } else if (code === 'KeyH') {
-      this.triggerTacticalPing();
-    } else if (code === 'KeyL') {
-      this.flashlightOn = !this.flashlightOn;
-      this.flashlightSpot.intensity = this.flashlightOn ? 46 : 0;
-      this.flashlightCone.visible = this.flashlightOn;
-      this.audio.playFlashlightClick(this.flashlightOn);
-      this.pushHudSnapshot();
-    } else if (code === 'KeyN') {
-      this.laserOn = !this.laserOn;
-      if (!this.laserOn) {
-        this.laserBeamMesh.visible = false;
-        this.laserDotMesh.visible = false;
-      }
-      this.audio.playLaserToggle(this.laserOn);
-      this.pushHudSnapshot();
-    }
-  };
-
-  private onKeyUp = (e: KeyboardEvent) => {
-    this.heldKeys.delete(e.code);
-    // Variable jump height cut on early Space release
-    if (e.code === 'Space' && this.vy > 1.8) {
-      this.vy *= 0.48;
-    }
-  };
-
-  private onMouseDown = (e: MouseEvent) => {
-    if (this.phase !== 'playing' || this.buyMenuOpen) return;
-    if (e.target !== this.renderer.domElement) return;
-    this.audio.unlock();
-
-    if (e.button === 0) {
-      this.mouseFireHeld = true;
-      this.tryFireWeapon(true);
-      // Request PointerLock for authentic FPS mouse look if not yet locked
-      if (!document.pointerLockElement && this.renderer.domElement.requestPointerLock) {
-        try {
-          this.renderer.domElement.requestPointerLock();
-        } catch {
-          // Graceful fallback to drag/arrow aiming
-        }
-      }
-      this.dragLookActive = true;
-      this.lastDragX = e.clientX;
-      this.lastDragY = e.clientY;
-    } else if (e.button === 1) {
-      e.preventDefault();
-      this.triggerTacticalPing();
-    } else if (e.button === 2) {
-      this.mouseAdsHeld = true;
-      this.inspectTimer = 0;
-    }
-  };
-
-  private onMouseUp = (e: MouseEvent) => {
-    if (e.button === 0) {
-      this.mouseFireHeld = false;
-      this.dragLookActive = false;
-    } else if (e.button === 2) {
-      this.mouseAdsHeld = false;
-    }
-  };
-
-  private onMouseMove = (e: MouseEvent) => {
-    if (this.phase !== 'playing' || this.buyMenuOpen) return;
-    const sens = this.mouseAdsHeld ? 0.0014 : 0.0022;
-    if (document.pointerLockElement === this.renderer.domElement) {
-      // Guard against Chromium PointerLock first-frame synthetic jump spike
-      if (Math.abs(e.movementX) > 140 || Math.abs(e.movementY) > 140) return;
-      const mx = THREE.MathUtils.clamp(e.movementX, -80, 80);
-      const my = THREE.MathUtils.clamp(e.movementY, -80, 80);
-      const dYaw = -mx * sens;
-      const dPitch = -my * sens;
-      this.yaw += dYaw;
-      this.pitch = THREE.MathUtils.clamp(
-        this.pitch + dPitch,
-        -Math.PI * 0.44,
-        Math.PI * 0.44
-      );
-      this.frameLookDeltaYaw += dYaw;
-      this.frameLookDeltaPitch += dPitch;
-    } else if (this.dragLookActive) {
-      const dx = THREE.MathUtils.clamp(e.clientX - this.lastDragX, -80, 80);
-      const dy = THREE.MathUtils.clamp(e.clientY - this.lastDragY, -80, 80);
-      this.lastDragX = e.clientX;
-      this.lastDragY = e.clientY;
-      const dYaw = -dx * sens * 1.4;
-      const dPitch = -dy * sens * 1.4;
-      this.yaw += dYaw;
-      this.pitch = THREE.MathUtils.clamp(
-        this.pitch + dPitch,
-        -Math.PI * 0.44,
-        Math.PI * 0.44
-      );
-      this.frameLookDeltaYaw += dYaw;
-      this.frameLookDeltaPitch += dPitch;
-    }
-  };
-
-  private onPointerLockChange = () => {
-    this.pointerLocked = document.pointerLockElement === this.renderer.domElement;
-    this.pushHudSnapshot();
-  };
-
-  private onContextMenu = (e: MouseEvent) => {
-    if (this.phase === 'playing') {
-      e.preventDefault();
-    }
-  };
-
-  private onWindowBlur = () => {
-    // Clear held inputs cleanly without auto-pausing (per Ultra Mode verification rule)
-    this.heldKeys.clear();
-    this.mouseFireHeld = false;
-    this.mouseAdsHeld = false;
-    this.dragLookActive = false;
-  };
+  private onWindowBlur = () => handleWindowBlur(this.inputContext);
 
   /**
    * Backgrounded tabs throttle rAF to ~1 Hz, and a suspended GPU can leave huge gaps.
@@ -1842,16 +1686,11 @@ export class SentinelsEngine {
    * instead of a 50ms clamp-worthy jump (update() clamps, but visual smoothing -
    * bodycam sway, recoil damp, particle decay - all read the same dt).
    */
-  private onVisibilityChange = () => {
-    if (document.visibilityState === 'visible') {
-      this.lastTimeMs = performance.now();
-    }
-    this.onWindowBlur();
-  };
+  private onVisibilityChange = () => handleVisibilityChange(this.inputContext);
 
   private isModalInputActive(target: EventTarget | null): boolean {
-    if (!(target instanceof HTMLElement)) return false;
-    return target.closest('[data-modal="true"]') !== null;
+    // Aliased import: calling the same-named module function directly would recurse.
+    return isTargetInsideModal(target);
   }
 
   private bindEvents(): void {
