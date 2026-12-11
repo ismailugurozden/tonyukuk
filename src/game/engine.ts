@@ -190,6 +190,16 @@ import {
   updateProjectiles,
   type CombatContext,
 } from './combatDamage';
+import {
+  equipArmorPlate,
+  throwFlashbang,
+  throwVolumetricSmoke,
+  triggerOperatorAbility,
+  triggerScorestreak,
+  triggerTacticalPing,
+  updateLaserSight,
+  type AbilitiesContext,
+} from './operatorAbilities';
 
 export type { EngineCallbacks, GraphicsQuality, GraphicsSettings } from './engineTypes';
 
@@ -940,59 +950,7 @@ export class SentinelsEngine {
   }
 
   private triggerTacticalPing(): void {
-    if (!this.arena) return;
-    this.camera.getWorldPosition(_v1);
-    this.camera.getWorldDirection(_dir);
-    this.raycaster.set(_v1, _dir);
-    this.raycaster.far = 120;
-
-    const enemyHitMeshes: THREE.Object3D[] = [];
-    for (const e of this.enemies) {
-      if (e.alive) enemyHitMeshes.push(e.headMesh, e.bodyMesh);
-    }
-    const worldHits = this.raycaster.intersectObjects(this.arena.shootableMeshes, false);
-    const enemyHits = this.raycaster.intersectObjects(enemyHitMeshes, false);
-
-    const firstWallDist = worldHits.length > 0 ? worldHits[0].distance : 120;
-    if (enemyHits.length > 0 && enemyHits[0].distance <= firstWallDist) {
-      const enemyId = enemyHits[0].object.userData.entityId as string;
-      const enemy = this.enemies.find((en) => en.id === enemyId && en.alive);
-      if (enemy) {
-        this.activePing = {
-          active: true,
-          kind: 'hostile',
-          x: enemy.x,
-          y: enemy.y,
-          z: enemy.z,
-          targetEnemyId: enemy.id,
-          remainingSec: 8.0,
-        };
-        this.ppPingHostile.value = 1;
-        this.pingBeacon.position.set(enemy.x, enemy.y, enemy.z);
-        this.pingBeacon.visible = true;
-        this.audio.playTacticalPing(true);
-        this.pushHudSnapshot();
-        return;
-      }
-    }
-
-    if (worldHits.length > 0) {
-      const pt = worldHits[0].point;
-      this.activePing = {
-        active: true,
-        kind: 'location',
-        x: pt.x,
-        y: pt.y,
-        z: pt.z,
-        targetEnemyId: null,
-        remainingSec: 8.0,
-      };
-      this.ppPingHostile.value = 0;
-      this.pingBeacon.position.set(pt.x, pt.y, pt.z);
-      this.pingBeacon.visible = true;
-      this.audio.playTacticalPing(false);
-      this.pushHudSnapshot();
-    }
+    triggerTacticalPing(this.abilitiesContext);
   }
 
   private stampBulletDecal(hit: THREE.Intersection, wallMat?: WallbangMaterial): void {
@@ -1812,204 +1770,23 @@ export class SentinelsEngine {
   }
 
   private triggerOperatorAbility(): void {
-    if (this.abilityState !== 'ready') return;
-    const op = OPERATORS[this.operatorId];
-    this.abilityState = 'active';
-    this.abilityTimer = op.durationSec;
-    this.audio.playAbility(380, 920);
-
-    if (this.operatorId === 'borte') {
-      // Raven Thermal UAV: highlights enemies through walls for 6s
-      this.showBanner('OP_BORTE_ACTIVE');
-    } else if (this.operatorId === 'tugrul') {
-      // 350 HP Ballistic Shield + front flash burst
-      this.shieldHp = 350;
-      if (this.shieldMesh) this.shieldMesh.visible = true;
-      for (const e of this.enemies) {
-        if (!e.alive) continue;
-        const dist = Math.hypot(e.x - this.px, e.z - this.pz);
-        if (dist < 14) e.stunTimer = Math.max(e.stunTimer, 2.5);
-      }
-      this.showBanner('OP_TUGRUL_ACTIVE');
-    } else if (this.operatorId === 'almila') {
-      // Nano-Stim: instant +45 HP & armor boost
-      this.hp = Math.min(this.maxHp, this.hp + 45);
-      this.armor = Math.min(this.maxArmor, this.armor + 25);
-      this.showBanner('OP_ALMILA_ACTIVE');
-    } else if (this.operatorId === 'kursad') {
-      // 12m EMP Shock Cell disabling enemies/turrets
-      for (const e of this.enemies) {
-        if (!e.alive) continue;
-        const dist = Math.hypot(e.x - this.px, e.z - this.pz);
-        if (dist <= 16) {
-          e.stunTimer = 5.5;
-          this.spawnParticles(e.x, e.y + 1.2, e.z, 10, 0x38bdf8, 4.5);
-        }
-      }
-      this.audio.playExplosion();
-      this.showBanner('OP_KURSAD_ACTIVE');
-    } else if (this.operatorId === 'tomris') {
-      // Optical Refraction Cloak (breaks on firing)
-      this.showBanner('OP_TOMRIS_ACTIVE');
-    } else if (this.operatorId === 'bilge') {
-      // Deploy 200 HP Autonomous Suppression Turret in front of player
-      if (this.activeTurret) {
-        this.scene.remove(this.activeTurret.root);
-        this.disposeObject3D(this.activeTurret.root);
-      }
-      const tx = this.px - Math.sin(this.yaw) * 2.4;
-      const tz = this.pz - Math.cos(this.yaw) * 2.4;
-      const turret = buildTurretModel(this.mats);
-      turret.root.position.set(tx, this.py, tz);
-      this.scene.add(turret.root);
-      this.activeTurret = {
-        root: turret.root,
-        headPivot: turret.headPivot,
-        x: tx,
-        y: this.py,
-        z: tz,
-        hp: 200,
-        life: op.durationSec,
-        fireCooldown: 0.3,
-      };
-      this.showBanner('OP_BILGE_ACTIVE');
-    }
-
-    this.pushHudSnapshot();
+    triggerOperatorAbility(this.abilitiesContext);
   }
 
   private throwVolumetricSmoke(): void {
-    if (this.smokesCount <= 0) return;
-    this.smokesCount--;
-    const sx = THREE.MathUtils.clamp(
-      this.px - Math.sin(this.yaw) * 9,
-      -(this.arena?.arenaBound ?? 32),
-      this.arena?.arenaBound ?? 32
-    );
-    const sz = THREE.MathUtils.clamp(
-      this.pz - Math.cos(this.yaw) * 9,
-      -(this.arena?.arenaBound ?? 32),
-      this.arena?.arenaBound ?? 32
-    );
-
-    const smokeGroup = new THREE.Group();
-    const smokeHandle = createVolumetricSmokeMaterial();
-    // 5 overlapping billowing spheres forming a rich volumetric 3D cloud
-    const offsets: Array<[number, number, number, number]> = [
-      [0, 1.8, 0, 2.5],
-      [-1.3, 1.4, 0.8, 1.95],
-      [1.3, 1.5, -0.7, 2.05],
-      [0.4, 2.5, 0.9, 1.7],
-      [-0.7, 1.3, -1.2, 1.85],
-    ];
-    for (const [ox, oy, oz, rad] of offsets) {
-      const puff = new THREE.Mesh(new THREE.IcosahedronGeometry(rad, 2), smokeHandle.material);
-      puff.position.set(ox, oy, oz);
-      smokeGroup.add(puff);
-    }
-    smokeGroup.position.set(sx, 0, sz);
-    this.scene.add(smokeGroup);
-    this.activeSmokes.push({
-      group: smokeGroup,
-      mat: smokeHandle,
-      x: sx,
-      z: sz,
-      radius: 3.6,
-      life: 14,
-      cutoutTimer: 0,
-    });
-    this.audio.playAbility(240, 110);
-    this.pushHudSnapshot();
+    throwVolumetricSmoke(this.abilitiesContext);
   }
 
   private throwFlashbang(): void {
-    if (this.flashesCount <= 0) return;
-    this.flashesCount--;
-    // Raycast forward up to 10m so flashbang bounces off close walls instead of clipping through
-    let popDist = 10;
-    if (this.arena) {
-      this.camera.getWorldPosition(_v1);
-      this.camera.getWorldDirection(_dir);
-      this.raycaster.set(_v1, _dir);
-      this.raycaster.far = 10;
-      const wallHits = this.raycaster.intersectObjects(this.arena.shootableMeshes, false);
-      if (wallHits.length > 0) {
-        popDist = Math.max(1.2, wallHits[0].distance - 0.6);
-      }
-    }
-    const fx = this.px - Math.sin(this.yaw) * popDist;
-    const fz = this.pz - Math.cos(this.yaw) * popDist;
-    this.audio.playExplosion();
-    this.spawnParticles(fx, 1.2, fz, 18, 0xffffff, 8);
-    this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.35);
-
-    // Self-flash glare when detonating right in front of player's face
-    if (popDist < 5.5) {
-      this.flashBlind = Math.max(this.flashBlind, 0.72 * (1 - popDist / 6.5));
-    }
-
-    // Blast inside volumetric smoke carves a 2.5s radial visibility cutout!
-    for (const smoke of this.activeSmokes) {
-      if (Math.hypot(smoke.x - fx, smoke.z - fz) < smoke.radius + 4.5) {
-        smoke.cutoutTimer = 2.5;
-      }
-    }
-    // Stun nearby enemies and alert distant guards via explosion acoustic wave
-    for (const e of this.enemies) {
-      if (!e.alive) continue;
-      if (Math.hypot(e.x - fx, e.z - fz) < 12) {
-        e.stunTimer = Math.max(e.stunTimer, 3.5);
-      }
-    }
-    this.notifyEnemiesOfSound(fx, fz, 'explosion');
-    this.suppression = Math.min(1, this.suppression + (popDist < 6 ? 0.55 : 0.2));
-    this.dynamicChromaticKick = Math.min(0.18, this.dynamicChromaticKick + 0.12);
-    this.pushHudSnapshot();
+    throwFlashbang(this.abilitiesContext);
   }
 
   private equipArmorPlate(): void {
-    if (this.platesCount <= 0 || this.armor >= this.maxArmor || this.plateTimer > 0) return;
-    // Almila passive: +25% faster armor plate equip (1.05s vs 1.4s)
-    this.plateDuration = this.operatorId === 'almila' ? 1.05 : 1.4;
-    this.plateTimer = this.plateDuration;
-    this.inspectTimer = 0;
-    this.reloading = false;
-    this.audio.playReload();
-    this.pushHudSnapshot();
+    equipArmorPlate(this.abilitiesContext);
   }
 
   private triggerScorestreak(): void {
-    const streak = getUnlockedScorestreak(this.score, this.usedStreaks);
-    if (!streak) return;
-    this.usedStreaks.add(streak.id);
-    this.showBanner(streak.nameKey);
-    this.audio.playAbility(320, 1080);
-
-    if (streak.id === 'uav') {
-      // Dedicated UAV timer so it never clobbers operator abilities
-      this.uavTimer = Math.max(this.uavTimer, 10);
-    } else if (streak.id === 'jammer') {
-      for (const e of this.enemies) {
-        if (e.alive) e.stunTimer = Math.max(e.stunTimer, 4.5);
-      }
-    } else if (streak.id === 'mortar') {
-      this.audio.playExplosion();
-      this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.6);
-      for (const e of this.enemies) {
-        if (e.alive) {
-          this.applyDamageToEnemy(e, 65, false, this.getActiveWeaponId());
-          this.spawnParticles(e.x, e.y + 1, e.z, 14, 0xf59e0b, 8);
-        }
-      }
-      for (const s of this.activeSmokes) s.cutoutTimer = 2.5;
-    } else if (streak.id === 'supply') {
-      this.hp = this.maxHp;
-      this.armor = this.maxArmor;
-      this.smokesCount = Math.min(3, this.smokesCount + 1);
-      this.platesCount = Math.min(4, this.platesCount + 2);
-      this.resetAmmoPools();
-    }
-    this.pushHudSnapshot();
+    triggerScorestreak(this.abilitiesContext);
   }
 
   private tryFireWeapon(isTriggerPull = true): void {
@@ -2266,86 +2043,7 @@ export class SentinelsEngine {
   }
 
   private updateLaserSight(dt: number): void {
-    this.laserBeamTime.value += dt;
-    const weapon = WEAPONS[this.getActiveWeaponId()];
-    if (
-      !this.laserOn ||
-      this.cameraMode !== 'fpp' ||
-      this.reloading ||
-      weapon.isMelee ||
-      this.phase !== 'playing'
-    ) {
-      this.laserBeamMesh.visible = false;
-      this.laserDotMesh.visible = false;
-      return;
-    }
-
-    this.camera.getWorldPosition(_v1);
-    this.camera.getWorldDirection(_dir);
-    _right.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
-
-    // Origin on right-hand weapon picatinny rail (tighter to centerline during ADS)
-    _laserRail
-      .copy(_v1)
-      .addScaledVector(_dir, 0.56)
-      .addScaledVector(_right, this.mouseAdsHeld ? 0.035 : 0.155);
-    _laserRail.y -= this.mouseAdsHeld ? 0.065 : 0.115;
-
-    const maxRange = 65;
-    this.raycaster.set(_v1, _dir);
-    this.raycaster.far = maxRange;
-
-    let bestDist = maxRange;
-    let hasSurfaceHit = false;
-
-    if (this.arena) {
-      this.laserHitsScratch.length = 0;
-      this.raycaster.intersectObjects(
-        this.arena.shootableMeshes,
-        false,
-        this.laserHitsScratch
-      );
-      if (this.laserHitsScratch.length > 0 && this.laserHitsScratch[0].distance < bestDist) {
-        bestDist = this.laserHitsScratch[0].distance;
-        _laserTarget.copy(this.laserHitsScratch[0].point);
-        hasSurfaceHit = true;
-      }
-    }
-    this.laserTargetsScratch.length = 0;
-    for (const e of this.enemies) {
-      if (!e.alive) continue;
-      this.laserTargetsScratch.push(e.headMesh, e.bodyMesh);
-    }
-    if (this.laserTargetsScratch.length > 0) {
-      this.laserHitsScratch.length = 0;
-      this.raycaster.intersectObjects(
-        this.laserTargetsScratch,
-        false,
-        this.laserHitsScratch
-      );
-      if (this.laserHitsScratch.length > 0 && this.laserHitsScratch[0].distance < bestDist) {
-        bestDist = this.laserHitsScratch[0].distance;
-        _laserTarget.copy(this.laserHitsScratch[0].point);
-        hasSurfaceHit = true;
-      }
-    }
-
-    if (!hasSurfaceHit) {
-      _laserTarget.copy(_v1).addScaledVector(_dir, maxRange);
-    }
-
-    const beamLen = Math.max(0.15, _laserRail.distanceTo(_laserTarget));
-    this.laserBeamMesh.position.copy(_laserRail);
-    this.laserBeamMesh.lookAt(_laserTarget);
-    this.laserBeamMesh.scale.set(1, 1, beamLen);
-    this.laserBeamMesh.visible = true;
-
-    if (hasSurfaceHit) {
-      this.laserDotMesh.position.copy(_laserTarget).addScaledVector(_dir, -0.03);
-      this.laserDotMesh.visible = true;
-    } else {
-      this.laserDotMesh.visible = false;
-    }
+    updateLaserSight(this.abilitiesContext, dt);
   }
 
   private damageDestructibleProp(propId: string, damage: number, hitPoint: THREE.Vector3): void {
@@ -3830,5 +3528,13 @@ export class SentinelsEngine {
         // Ignore teardown warnings on uninitialized backend
       }
     }
+  }
+
+  /**
+   * Structural view of this engine for the extracted module. Same rationale as the
+   * other context getters: a single documented narrowing keeps encapsulation intact.
+   */
+  private get abilitiesContext(): AbilitiesContext {
+    return this as unknown as AbilitiesContext;
   }
 }
