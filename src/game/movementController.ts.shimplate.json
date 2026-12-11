@@ -1,0 +1,41 @@
+{
+  "targets": [
+    "updatePlayerMovement",
+    "updateCameraRig",
+    "getGroundSurfaceMaterial",
+    "collidesPoint",
+    "tryStartSlide"
+  ],
+  "shimPlan": [
+    {
+      "name": "updatePlayerMovement",
+      "sig": "(dt: number): void {",
+      "lines": 2105,
+      "removed": 232
+    },
+    {
+      "name": "updateCameraRig",
+      "sig": "(dt: number): void {",
+      "lines": 2755,
+      "removed": 127
+    },
+    {
+      "name": "getGroundSurfaceMaterial",
+      "sig": "(): SurfaceMaterial {",
+      "lines": 2338,
+      "removed": 29
+    },
+    {
+      "name": "collidesPoint",
+      "sig": "(x: number, z: number, r: number, y = 0): boolean {",
+      "lines": 2682,
+      "removed": 10
+    },
+    {
+      "name": "tryStartSlide",
+      "sig": "(): void {",
+      "lines": 1705,
+      "removed": 23
+    }
+  ]
+}

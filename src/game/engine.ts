@@ -211,6 +211,14 @@ import {
   tryFireWeapon,
   type WeaponsContext,
 } from './weaponsRuntime';
+import {
+  collidesPoint,
+  getGroundSurfaceMaterial,
+  tryStartSlide,
+  updateCameraRig,
+  updatePlayerMovement,
+  type MovementContext,
+} from './movementController';
 
 export type { EngineCallbacks, GraphicsQuality, GraphicsSettings } from './engineTypes';
 
@@ -1704,27 +1712,7 @@ export class SentinelsEngine {
   }
 
   private tryStartSlide(): void {
-    const speed = Math.hypot(this.vx, this.vz);
-    // Moving quickly on ground -> Tactical Slide; slow/stationary -> Crouch toggle (supports Borte 0 dB crouch stealth!)
-    if (!this.grounded || speed < 2.2 || this.slideTimer > 0 || this.slideCooldown > 0) {
-      if (this.slideTimer <= 0) {
-        this.crouchToggle = !this.crouchToggle;
-        this.isCrouching = this.crouchToggle;
-        this.pushHudSnapshot();
-      }
-      return;
-    }
-    this.crouchToggle = false;
-    this.isCrouching = false;
-    this.plateTimer = 0;
-    this.slideTimer = 0.55;
-    this.slideCooldown = 1.1; // Spec: 1.1s slide cooldown
-    this.slideDirX = this.vx / speed;
-    this.slideDirZ = this.vz / speed;
-    if (this.arena) {
-      this.audio.playFootstep(this.getGroundSurfaceMaterial(), 'slide');
-    }
-    this.pushHudSnapshot();
+    tryStartSlide(this.movementContext);
   }
 
   private triggerOperatorAbility(): void {
@@ -2104,266 +2092,11 @@ export class SentinelsEngine {
   }
 
   private updatePlayerMovement(dt: number): void {
-    if (!this.arena) return;
-    this.weaponMount.visible = this.cameraMode === 'fpp';
-
-    // Arrow key camera turning fallback (enables keyboard-only play & headless testing)
-    const turnSpeed = 2.1;
-    if (this.heldKeys.has('ArrowLeft')) {
-      this.yaw += turnSpeed * dt;
-      this.frameLookDeltaYaw += turnSpeed * dt;
-    }
-    if (this.heldKeys.has('ArrowRight')) {
-      this.yaw -= turnSpeed * dt;
-      this.frameLookDeltaYaw -= turnSpeed * dt;
-    }
-    if (this.heldKeys.has('ArrowUp')) {
-      this.pitch = THREE.MathUtils.clamp(this.pitch + 1.4 * dt, -Math.PI * 0.44, Math.PI * 0.44);
-      this.frameLookDeltaPitch += 1.4 * dt;
-    }
-    if (this.heldKeys.has('ArrowDown')) {
-      this.pitch = THREE.MathUtils.clamp(this.pitch - 1.4 * dt, -Math.PI * 0.44, Math.PI * 0.44);
-      this.frameLookDeltaPitch -= 1.4 * dt;
-    }
-
-    // Active Zipline ride (Caspian Rig)
-    if (this.ziplineActive) {
-      this.ziplineT = Math.min(1, this.ziplineT + dt * 0.55);
-      this.px = THREE.MathUtils.lerp(this.ziplineFrom.x, this.ziplineTo.x, this.ziplineT);
-      this.py =
-        THREE.MathUtils.lerp(this.ziplineFrom.y, this.ziplineTo.y, this.ziplineT) +
-        Math.sin(this.ziplineT * Math.PI) * 3.8;
-      this.pz = THREE.MathUtils.lerp(this.ziplineFrom.z, this.ziplineTo.z, this.ziplineT);
-      if (this.ziplineT >= 1) {
-        this.ziplineActive = false;
-        this.py = 0;
-      }
-      return;
-    }
-
-    // Crouch state (Ctrl hold or stationary C toggle)
-    const holdCtrl = this.heldKeys.has('ControlLeft') || this.heldKeys.has('ControlRight');
-    this.isCrouching = this.slideTimer <= 0 && (holdCtrl || this.crouchToggle);
-
-    // Peek Lean (Q / E => ±18°)
-    const targetTilt =
-      (this.heldKeys.has('KeyQ') ? 1 : 0) - (this.heldKeys.has('KeyE') && !this.getNearInteractable() ? 1 : 0);
-    this.peekTilt = THREE.MathUtils.damp(this.peekTilt, targetTilt, 12, dt);
-
-    // Cooldowns
-    if (this.slideCooldown > 0) this.slideCooldown = Math.max(0, this.slideCooldown - dt);
-    if (this.jumpBufferTimer > 0) this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
-
-    const wId = this.getActiveWeaponId();
-    const weapon = WEAPONS[wId];
-    const isSilentWalk = this.heldKeys.has('ShiftLeft') || this.heldKeys.has('ShiftRight');
-
-    let targetSpeed = weapon.moveSpeed;
-    if (weapon.isMelee && this.operatorId === 'tomris') {
-      targetSpeed *= 1.15; // Tomris Passive: +15% knife sprint speed
-    }
-    if (isSilentWalk) targetSpeed = 3.0;
-    if (this.isCrouching) targetSpeed = Math.min(targetSpeed, weapon.moveSpeed * 0.56);
-    if (this.mouseAdsHeld) targetSpeed *= 0.68;
-
-    let moveForward = (this.heldKeys.has('KeyW') ? 1 : 0) - (this.heldKeys.has('KeyS') ? 1 : 0);
-    let moveRight = (this.heldKeys.has('KeyD') ? 1 : 0) - (this.heldKeys.has('KeyA') ? 1 : 0);
-
-    if (this.buyMenuOpen) {
-      moveForward = 0;
-      moveRight = 0;
-    }
-
-    _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
-    _right.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
-
-    if (this.slideTimer > 0) {
-      this.slideTimer = Math.max(0, this.slideTimer - dt);
-      const slideSpeed = 8.8 * (0.45 + 0.55 * (this.slideTimer / 0.55));
-      this.vx = this.slideDirX * slideSpeed;
-      this.vz = this.slideDirZ * slideSpeed;
-    } else {
-      const len = Math.hypot(moveForward, moveRight);
-      let tvx = 0;
-      let tvz = 0;
-      if (len > 0) {
-        const nf = moveForward / len;
-        const nr = moveRight / len;
-        tvx = (_forward.x * nf + _right.x * nr) * targetSpeed;
-        tvz = (_forward.z * nf + _right.z * nr) * targetSpeed;
-      }
-      const accel = this.grounded ? 14 : 4.5;
-      this.vx = THREE.MathUtils.damp(this.vx, tvx, accel, dt);
-      this.vz = THREE.MathUtils.damp(this.vz, tvz, accel, dt);
-    }
-
-    // Coyote time & buffered Jump + Vault/Mantle over 60-210 cm obstacles
-    if (this.grounded) {
-      this.coyoteTimer = 0.11;
-    } else {
-      this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
-    }
-
-    if (this.jumpBufferTimer > 0 && this.coyoteTimer > 0) {
-      this.vy = 6.2;
-      this.grounded = false;
-      this.coyoteTimer = 0;
-      this.jumpBufferTimer = 0;
-      this.slideTimer = 0;
-      this.crouchToggle = false;
-    }
-
-    // Gravity
-    this.vy -= 18.5 * dt;
-
-    // Horizontal movement with smooth AABB collision & vault/mantle check
-    const playerRadius = 0.48;
-    const nextX = THREE.MathUtils.clamp(
-      this.px + this.vx * dt,
-      -this.arena.arenaBound,
-      this.arena.arenaBound
-    );
-    const nextZ = THREE.MathUtils.clamp(
-      this.pz + this.vz * dt,
-      -this.arena.arenaBound,
-      this.arena.arenaBound
-    );
-
-    const resolveAxis = (candX: number, candZ: number): boolean => {
-      for (const box of this.arena!.colliders) {
-        if (box.disabled) continue;
-        if (this.py + 0.35 >= box.maxY) continue; // Standing above box / catwalk lip
-        if (this.py + 1.65 <= box.minY) continue; // Walking underneath elevated catwalk slab
-        if (
-          candX + playerRadius > box.minX &&
-          candX - playerRadius < box.maxX &&
-          candZ + playerRadius > box.minZ &&
-          candZ - playerRadius < box.maxZ
-        ) {
-          // Vault / Mantle over 60-210 cm cover when pressing Space!
-          if (box.vaultable && this.heldKeys.has('Space') && box.maxY - this.py <= 2.1) {
-            this.py = Math.max(this.py, box.maxY + 0.05);
-            this.vy = Math.max(this.vy, 3.2);
-            return false;
-          }
-          return true;
-        }
-      }
-      return false;
-    };
-
-    if (!resolveAxis(nextX, this.pz)) this.px = nextX;
-    else this.vx = 0;
-
-    if (!resolveAxis(this.px, nextZ)) this.pz = nextZ;
-    else this.vz = 0;
-
-    // Vertical floor, elevated catwalk & sloped ramp landing check
-    let floorY = 0;
-    for (const ramp of this.arena.ramps) {
-      if (
-        this.px >= ramp.minX &&
-        this.px <= ramp.maxX &&
-        this.pz >= ramp.minZ &&
-        this.pz <= ramp.maxZ
-      ) {
-        const span = ramp.axis === 'z' ? ramp.maxZ - ramp.minZ : ramp.maxX - ramp.minX;
-        const t =
-          span > 0.001
-            ? THREE.MathUtils.clamp(
-                ((ramp.axis === 'z' ? this.pz - ramp.minZ : this.px - ramp.minX)) / span,
-                0,
-                1
-              )
-            : 0;
-        const rampY = THREE.MathUtils.lerp(ramp.yStart, ramp.yEnd, t);
-        if (this.py >= rampY - 0.65) {
-          floorY = Math.max(floorY, rampY);
-        }
-      }
-    }
-
-    for (const box of this.arena.colliders) {
-      if (box.disabled) continue;
-      if (
-        this.px + playerRadius * 0.8 > box.minX &&
-        this.px - playerRadius * 0.8 < box.maxX &&
-        this.pz + playerRadius * 0.8 > box.minZ &&
-        this.pz - playerRadius * 0.8 < box.maxZ
-      ) {
-        if (this.py >= box.maxY - 0.4) {
-          floorY = Math.max(floorY, box.maxY);
-        }
-      }
-    }
-
-    const wasGrounded = this.grounded;
-    const prevVy = this.vy;
-    this.py += this.vy * dt;
-    if (this.py <= floorY) {
-      this.py = floorY;
-      this.vy = 0;
-      this.grounded = true;
-      if (!wasGrounded && prevVy < -2.4) {
-        const landStrength = triggerLandingImpulse(this.bodycam, -prevVy);
-        if (landStrength > 0) {
-          this.audio.playLanding(landStrength, this.getGroundSurfaceMaterial());
-          this.notifyEnemiesOfSound(this.px, this.pz, 'footstep_run');
-        }
-      }
-    } else {
-      this.grounded = false;
-    }
-
-    // Distance-synced footsteps (0 dB silent when Shift held or Borte crouched/sliding)
-    const frameDist = Math.hypot(this.vx * dt, this.vz * dt);
-    if (this.grounded && frameDist > 0.001) {
-      this.walkDist += frameDist;
-      this.stepDistAcc += frameDist;
-      const silent =
-        isSilentWalk || (this.operatorId === 'borte' && (this.isCrouching || this.slideTimer > 0));
-      if (this.stepDistAcc >= 2.15 && !silent && this.slideTimer <= 0) {
-        this.stepDistAcc = 0;
-        this.bodycam.footstepPulse = 1.0;
-        this.audio.playFootstep(this.getGroundSurfaceMaterial(), 'run');
-        this.notifyEnemiesOfSound(this.px, this.pz, 'footstep_run');
-      }
-    }
-
-    if (this.tppAvatar) {
-      this.tppAvatar.position.set(this.px, this.py, this.pz);
-      this.tppAvatar.rotation.y = this.yaw + Math.PI;
-    }
+    updatePlayerMovement(this.movementContext, dt);
   }
 
   private getGroundSurfaceMaterial(): SurfaceMaterial {
-    if (!this.arena) return 'stone';
-    if (this.py > 0.25) {
-      for (const box of this.arena.colliders) {
-        if (box.disabled) continue;
-        if (
-          this.px >= box.minX &&
-          this.px <= box.maxX &&
-          this.pz >= box.minZ &&
-          this.pz <= box.maxZ &&
-          Math.abs(this.py - box.maxY) < 0.25
-        ) {
-          if (box.wallbang === 'wood') return 'wood';
-          if (box.wallbang === 'metal') return 'metal';
-        }
-      }
-    }
-    for (const zone of this.arena.surfaceZones) {
-      if (
-        this.px >= zone.minX &&
-        this.px <= zone.maxX &&
-        this.pz >= zone.minZ &&
-        this.pz <= zone.maxZ
-      ) {
-        return zone.material;
-      }
-    }
-    return this.arena.surfaceMaterial;
+    return getGroundSurfaceMaterial(this.movementContext);
   }
 
   private updateWeaponsAndAbility(dt: number): void {
@@ -2681,14 +2414,7 @@ export class SentinelsEngine {
   }
 
   private collidesPoint(x: number, z: number, r: number, y = 0): boolean {
-    if (!this.arena) return false;
-    for (const b of this.arena.colliders) {
-      if (b.disabled || b.maxY < y + 0.5 || b.minY > y + 1.6) continue;
-      if (x + r > b.minX && x - r < b.maxX && z + r > b.minZ && z - r < b.maxZ) {
-        return true;
-      }
-    }
-    return false;
+    return collidesPoint(this.movementContext, x, z, r, y);
   }
 
   private updateTurret(dt: number): void {
@@ -2754,131 +2480,7 @@ export class SentinelsEngine {
   }
 
   private updateCameraRig(dt: number): void {
-    const wId = this.getActiveWeaponId();
-    const weapon = WEAPONS[wId];
-    const stats = this.getWeaponStats(wId);
-
-    // Compute lateral velocity along camera right axis for Bodycam strafe banking
-    const rightX = Math.cos(this.yaw);
-    const rightZ = -Math.sin(this.yaw);
-    const strafeVel = this.vx * rightX + this.vz * rightZ;
-    const horizSpeed = Math.hypot(this.vx, this.vz);
-    const isSilentWalk = this.heldKeys.has('ShiftLeft') || this.heldKeys.has('ShiftRight');
-
-    const camKin = stepBodycamRig(this.bodycam, {
-      dt,
-      horizSpeed,
-      maxSpeed: weapon.moveSpeed,
-      strafeVelocity: strafeVel,
-      walkDist: this.walkDist,
-      lookDeltaYaw: this.frameLookDeltaYaw,
-      lookDeltaPitch: this.frameLookDeltaPitch,
-      grounded: this.grounded,
-      isAds: this.mouseAdsHeld,
-      isCrouching: this.isCrouching,
-      isSliding: this.slideTimer > 0,
-      isSilentWalk,
-    });
-    this.frameLookDeltaYaw = 0;
-    this.frameLookDeltaPitch = 0;
-
-    // Eye height drops smoothly during Tactical Slide (1.02m) or Crouch (1.18m)
-    const eyeH = this.slideTimer > 0 ? 1.02 : this.isCrouching ? 1.18 : 1.62;
-    // Lateral peek offset (±18° lean) + Bodycam figure-8 stride lateral shift
-    const peekOffset = -this.peekTilt * 0.46 + (this.cameraMode === 'fpp' ? camKin.camOffsetX : 0);
-    const rx = rightX * peekOffset;
-    const rz = rightZ * peekOffset;
-
-    // Decaying trauma^2 camera shake
-    const shake = this.cameraTrauma * this.cameraTrauma;
-    const shakeYaw = (Math.random() - 0.5) * shake * 0.035;
-    const shakePitch = (Math.random() - 0.5) * shake * 0.035;
-    const shakeRoll = (Math.random() - 0.5) * shake * 0.045;
-
-    if (this.cameraMode === 'tpp') {
-      // Smooth third-person over-shoulder chase camera
-      const desiredDist = this.mouseAdsHeld ? 2.2 : 3.6;
-      const ox = Math.sin(this.yaw) * desiredDist + rightX * 0.55;
-      const oz = Math.cos(this.yaw) * desiredDist + rightZ * 0.55;
-      this.camera.position.set(this.px + ox, this.py + 2.15, this.pz + oz);
-    } else {
-      this.camera.position.set(
-        this.px + rx,
-        this.py + eyeH + camKin.camOffsetY,
-        this.pz + rz
-      );
-    }
-
-    const breathMult = this.mouseAdsHeld ? this.breathHold.swayScale : 1.0;
-    const fppRoll = this.cameraMode === 'fpp' ? camKin.camRollOffset * breathMult : 0;
-    const fppPitch = this.cameraMode === 'fpp' ? camKin.camPitchOffset * breathMult : 0;
-    const fppYaw = this.cameraMode === 'fpp' ? camKin.camYawOffset * breathMult : 0;
-
-    this.camera.rotation.set(
-      THREE.MathUtils.clamp(this.pitch + this.recoilPitch + fppPitch + shakePitch, -1.42, 1.42),
-      this.yaw + this.recoilYaw + fppYaw + shakeYaw,
-      this.peekTilt * THREE.MathUtils.degToRad(18) + fppRoll + shakeRoll
-    );
-
-    // Keep the Web Audio listener locked to the actual ear position/orientation so HRTF
-    // enemy gunfire and near-miss whizzes track the player across the whole arena.
-    this.audio.updateListenerPose(
-      this.camera.position.x,
-      this.camera.position.y,
-      this.camera.position.z,
-      this.yaw,
-      this.pitch
-    );
-
-    // Dynamic FOV (ADS zoom + Breath-hold micro focus + Slide speed FOV kick)
-    const targetFov = this.mouseAdsHeld
-      ? Math.max(18, stats.zoomFov - (this.breathHold.holding ? 3.5 : 0))
-      : this.slideTimer > 0
-      ? 84
-      : 75;
-    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
-      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 14, dt);
-      this.camera.updateProjectionMatrix();
-    }
-
-    // Viewmodel Unrecord inertia sway, ADS centering, 4-stage tactical reload & armor plate motion
-    const reloadProgress =
-      this.reloading && this.reloadDuration > 0
-        ? 1 - Math.max(0, this.reloadTimer) / this.reloadDuration
-        : 0;
-    const reloadPose = this.reloading
-      ? computeReloadPose(reloadProgress)
-      : { posX: 0, posY: 0, posZ: 0, rotX: 0, rotY: 0, rotZ: 0 };
-
-    const equippingPlate = this.plateTimer > 0;
-    const inspectPose =
-      this.inspectTimer > 0 && !this.reloading && !this.mouseAdsHeld && !equippingPlate
-        ? computeInspectPose(1 - this.inspectTimer / this.inspectDuration)
-        : { posX: 0, posY: 0, posZ: 0, rotX: 0, rotY: 0, rotZ: 0 };
-
-    const baseVmX = this.mouseAdsHeld && !this.reloading ? 0.0 : 0.22;
-    const baseVmY = equippingPlate
-      ? -0.34
-      : this.mouseAdsHeld && !this.reloading
-      ? -0.145
-      : -0.2;
-    const baseVmZ = (this.mouseAdsHeld && !this.reloading ? -0.32 : -0.4) + this.recoilKickZ;
-
-    const targetVmX = baseVmX + camKin.vmOffsetX * breathMult + reloadPose.posX + inspectPose.posX;
-    const targetVmY = baseVmY + camKin.vmOffsetY * breathMult + reloadPose.posY + inspectPose.posY;
-    const targetVmZ = baseVmZ + camKin.vmOffsetZ + reloadPose.posZ + inspectPose.posZ;
-    const targetRotX = equippingPlate
-      ? -0.42
-      : this.recoilKickZ * 1.45 + camKin.vmRotX + reloadPose.rotX + inspectPose.rotX;
-    const targetRotY = camKin.vmRotY + reloadPose.rotY + inspectPose.rotY;
-    const targetRotZ = camKin.vmRotZ + reloadPose.rotZ + inspectPose.rotZ;
-
-    this.weaponMount.position.x = THREE.MathUtils.damp(this.weaponMount.position.x, targetVmX, 16, dt);
-    this.weaponMount.position.y = THREE.MathUtils.damp(this.weaponMount.position.y, targetVmY, 16, dt);
-    this.weaponMount.position.z = THREE.MathUtils.damp(this.weaponMount.position.z, targetVmZ, 18, dt);
-    this.weaponMount.rotation.x = THREE.MathUtils.damp(this.weaponMount.rotation.x, targetRotX, 16, dt);
-    this.weaponMount.rotation.y = THREE.MathUtils.damp(this.weaponMount.rotation.y, targetRotY, 16, dt);
-    this.weaponMount.rotation.z = THREE.MathUtils.damp(this.weaponMount.rotation.z, targetRotZ, 16, dt);
+    updateCameraRig(this.movementContext, dt);
   }
 
   private getCurrentCallout(): LocalizationKey {
@@ -3277,5 +2879,13 @@ export class SentinelsEngine {
    */
   private get weaponsContext(): WeaponsContext {
     return this as unknown as WeaponsContext;
+  }
+
+  /**
+   * Structural view of this engine for the extracted module. Same rationale as the
+   * other context getters: a single documented narrowing keeps encapsulation intact.
+   */
+  private get movementContext(): MovementContext {
+    return this as unknown as MovementContext;
   }
 }
