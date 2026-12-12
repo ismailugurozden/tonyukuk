@@ -299,6 +299,8 @@ export interface EngineLoopContext {
   pendingOutcome: 'victory' | 'defeat' | null;
   phase: GamePhase;
   pingBeacon: any;
+  ppBaseChromatic: number;
+  ppBaseVignette: number;
   ppChromaticStrength: ReturnType<typeof uniform>;
   ppGrainTime: UniformNode<'float'>;
   ppVignetteStrength: ReturnType<typeof uniform>;
@@ -340,9 +342,13 @@ export function update(ctx: EngineLoopContext, rawDt: number): void {
     ctx.ppWindTime.value += dt;
     ctx.ppGrainTime.value = (ctx.ppGrainTime.value + dt * 7.3) % 100;
     ctx.dynamicChromaticKick = THREE.MathUtils.damp(ctx.dynamicChromaticKick, 0, 9.5, dt);
-    const baseCa = ctx.mouseAdsHeld ? 0.025 : 0.048;
+    // Quality owns the baseline: 0 when the user picked 'high'/'balanced'. Only ultra
+    // gets the gameplay kick, so a downgrade genuinely removes the effect.
     const slideCa = ctx.slideTimer > 0 ? 0.055 : 0;
-    ctx.ppChromaticStrength.value = baseCa + slideCa + ctx.dynamicChromaticKick;
+    ctx.ppChromaticStrength.value =
+      ctx.ppBaseChromatic > 0
+        ? ctx.ppBaseChromatic * (ctx.mouseAdsHeld ? 0.45 : 1.0) + slideCa + ctx.dynamicChromaticKick
+        : 0;
 
     if (ctx.arena?.godRayMats) {
       for (const gMat of ctx.arena.godRayMats) {
@@ -415,7 +421,9 @@ export function update(ctx: EngineLoopContext, rawDt: number): void {
     ctx.flashBlind = Math.max(0, ctx.flashBlind - dt * 0.9);
     ctx.cameraTrauma = Math.max(0, ctx.cameraTrauma - dt * 1.8);
     ctx.suppression = stepSuppression(ctx.suppression, dt, 0);
-    ctx.ppVignetteStrength.value = 0.58 + ctx.suppression * 0.34;
+    // Baseline comes from the quality setting; suppression only darkens on top of it.
+    ctx.ppVignetteStrength.value =
+      ctx.ppBaseVignette > 0 ? ctx.ppBaseVignette + ctx.suppression * 0.34 : 0;
     ctx.audio.setSuppressionMuffle(computeSuppressionCutoffHz(ctx.suppression));
     ctx.timeSinceLastKill += dt;
     if (ctx.multiKillTimer > 0) {

@@ -167,17 +167,11 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
         />
       )}
 
-      {/* Bodycam Firefight Suppression Dark Tunnel Vignette */}
-      {hud.suppression > 0.05 && (
-        <div
-          className="absolute inset-0 pointer-events-none"
-          style={{
-            background: `radial-gradient(circle at center, transparent ${Math.round(
-              58 - hud.suppression * 20
-            )}%, rgba(5, 8, 12, ${Math.min(0.62, hud.suppression * 0.56)}) 100%)`,
-          }}
-        />
-      )}
+      {/* Firefight suppression darkening lives in the TSL post chain
+          (ppVignetteStrength in engineLoop) so it composites with AO/bloom/CA in linear
+          space. A second CSS radial gradient here doubled the effect and also dimmed the
+          HUD itself. The low-vitality red tunnel above is deliberately separate: it is a
+          danger cue with no GPU counterpart. */}
 
       {/* 3D-Projected Tactical Ping Diamond Marker ([H] / Middle-Click) */}
       {hud.pingHud.active && hud.pingHud.inFront && (

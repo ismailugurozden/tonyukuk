@@ -333,6 +333,11 @@ export class SentinelsEngine {
     renderScale: 1.0,
     volumetrics: true,
   };
+  // Quality-owned baselines for the two post-FX terms that also react to gameplay.
+  // engineLoop composes its dynamic kick on top of these instead of overwriting them,
+  // so lowering the quality actually turns the effect off.
+  private ppBaseChromatic = 0.055;
+  private ppBaseVignette = 0.58;
   private debrisPieces: DebrisPiece[] = [];
   private plankGeo = new THREE.BoxGeometry(0.42, 0.06, 0.14);
   private sharedGeos = new Set<THREE.BufferGeometry>();
