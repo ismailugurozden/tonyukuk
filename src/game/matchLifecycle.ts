@@ -303,6 +303,8 @@ export interface MatchContext {
   operatorId: OperatorId;
   peekTilt: number;
   pendingOutcome: 'victory' | 'defeat' | null;
+  ppBaseChromatic: number;
+  ppBaseVignette: number;
   phase: GamePhase;
   phaseTimer: number;
   pingBeacon: any;
@@ -426,8 +428,13 @@ export function setGraphicsSettings(ctx: MatchContext, partial: Partial<Graphics
     ctx.renderer.shadowMap.enabled = !ctx.isSoftwareGl && quality !== 'balanced';
     ctx.ppBloomMix.value = quality === 'ultra' ? 1.0 : 0.0;
     ctx.ppAoStrength.value = quality === 'ultra' ? 0.82 : quality === 'high' ? 0.5 : 0.0;
-    ctx.ppChromaticStrength.value = quality === 'ultra' ? 0.055 : 0.0;
-    ctx.ppVignetteStrength.value = quality !== 'balanced' ? 0.58 : 0.0;
+    // Store the quality baseline; engineLoop adds the gameplay kick on top of it.
+    // Writing the uniform directly here was pointless because the loop overwrote it
+    // every frame with a hard-coded base.
+    ctx.ppBaseChromatic = quality === 'ultra' ? 0.055 : 0.0;
+    ctx.ppBaseVignette = quality !== 'balanced' ? 0.58 : 0.0;
+    ctx.ppChromaticStrength.value = ctx.ppBaseChromatic;
+    ctx.ppVignetteStrength.value = ctx.ppBaseVignette;
     ctx.keyLight.castShadow = !ctx.isSoftwareGl && quality !== 'balanced';
     if (ctx.arena) {
       ctx.arena.godRayGroup.visible = volumetrics && !ctx.powerOut;
@@ -948,6 +955,11 @@ export function spawnEnemies(ctx: MatchContext, count: number): void {
   }
 
 export function finishOtukenRound(ctx: MatchContext, playerWon: boolean, objBonus: boolean): void {
+    // Round resolution must be idempotent. Elimination of the last enemy, bomb detonation,
+    // defuse and the round timer can all land on the same frame; without this guard the
+    // economy resolved twice (double credits, roundNumber +2, both sides scoring).
+    if (ctx.roundPhase === 'end' || ctx.pendingOutcome) return;
+
     ctx.economy = resolveRoundEconomy(ctx.economy, playerWon, ctx.roundElims, objBonus);
     ctx.playerScore = ctx.economy.playerRounds;
     ctx.enemyScore = ctx.economy.enemyRounds;

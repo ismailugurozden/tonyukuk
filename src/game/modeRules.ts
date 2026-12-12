@@ -275,6 +275,7 @@ export interface ModeRulesContext {
   empPhase: number;
   empSpecRadius: number;
   enemies: EnemyActor[];
+  enemyScore: number;
   extractProgress: number;
   flyoverAngle: number;
   graphicsSettings: GraphicsSettings;
@@ -287,6 +288,7 @@ export interface ModeRulesContext {
   phaseTimer: number;
   plantProgress: number;
   platesCount: number;
+  playerScore: number;
   powerOut: boolean;
   powerTimer: number;
   px: number;
@@ -355,7 +357,21 @@ export function updateModeRulesAndInteractables(ctx: ModeRulesContext, dt: numbe
       }
     }
 
-    // 2. Steppe Siege BR 6-Phase EMP Circle + Orkhon Dam Phase-3 Floodgates
+    // 2. Raid / Caravan session windows.
+    // Both modes set a phaseTimer in startRoundOrSession and the HUD renders it, but
+    // nothing ever decremented it, so the clock froze at 300/240 and neither mode could
+    // end on time. Steppe Siege is deliberately excluded: its HUD shows the EMP radius,
+    // and its 7 non-respawning enemies already guarantee a terminating match.
+    if (ctx.mode === 'raid_6v6' || ctx.mode === 'caravan_extraction') {
+      ctx.phaseTimer = Math.max(0, ctx.phaseTimer - dt);
+      if (ctx.phaseTimer === 0) {
+        // Raid is a kill race to 15: whoever leads when the window closes takes it.
+        // Caravan is an extraction: running out of time means the operation failed.
+        ctx.triggerMatchEnd(ctx.mode === 'raid_6v6' && ctx.playerScore > ctx.enemyScore);
+      }
+    }
+
+    // 3. Steppe Siege BR 6-Phase EMP Circle + Orkhon Dam Phase-3 Floodgates
     if (ctx.mode === 'steppe_br') {
       const emp = evaluateEmpRing(ctx.matchElapsed);
       ctx.empPhase = emp.phase;
@@ -394,7 +410,7 @@ export function updateModeRulesAndInteractables(ctx: ModeRulesContext, dt: numbe
       }
     }
 
-    // 3. Altai Vault 45s Blackout Timer
+    // 4. Altai Vault 45s Blackout Timer
     if (ctx.mode === 'caravan_extraction' && ctx.powerOut) {
       ctx.powerTimer -= dt;
       if (ctx.powerTimer <= 0) {
@@ -405,7 +421,7 @@ export function updateModeRulesAndInteractables(ctx: ModeRulesContext, dt: numbe
       }
     }
 
-    // 4. Hold-to-Plant / Hold-to-Defuse for 5v5 Data Core Sites (prevents instant self-defusal!)
+    // 5. Hold-to-Plant / Hold-to-Defuse for 5v5 Data Core Sites (prevents instant self-defusal!)
     const inter = ctx.getNearInteractable();
     const holdingE = ctx.heldKeys.has('KeyE') && !ctx.buyMenuOpen;
     const onBombSite =
@@ -413,7 +429,9 @@ export function updateModeRulesAndInteractables(ctx: ModeRulesContext, dt: numbe
       inter !== null &&
       (inter.type === 'site_a' || inter.type === 'site_b');
 
-    if (onBombSite && !ctx.bombPlanted && (ctx.roundPhase === 'active' || ctx.roundPhase === 'buy')) {
+    // Planting is only legal once the buy phase has elapsed: allowing it during 'buy'
+    // skipped the 8s buy timer outright (plant flipped roundPhase to 'planted' instantly).
+    if (onBombSite && !ctx.bombPlanted && ctx.roundPhase === 'active') {
       ctx.plantProgress = advanceHoldProgress(ctx.plantProgress, dt, BOMB_PLANT_SEC, holdingE);
       if (ctx.plantProgress >= 1) {
         ctx.plantProgress = 0;
@@ -455,7 +473,7 @@ export function updateModeRulesAndInteractables(ctx: ModeRulesContext, dt: numbe
       ctx.plantProgress = 0;
     }
 
-    // 5. Instant Interactables ([E] Zipline / Breaker / Loot / Extract)
+    // 6. Instant Interactables ([E] Zipline / Breaker / Loot / Extract)
     if (inter && ctx.justPressed.has('KeyE')) {
       if (inter.type === 'zipline_a' || inter.type === 'zipline_b') {
         ctx.ziplineActive = true;
