@@ -31,121 +31,27 @@ import {
   vec3,
   vec4,
 } from 'three/tsl';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
-import { bloom } from 'three/addons/tsl/display/BloomNode.js';
-import { ao } from 'three/addons/tsl/display/GTAONode.js';
-import { chromaticAberration } from 'three/addons/tsl/display/ChromaticAberrationNode.js';
-import type { LocalizationKey } from '../localization/locales';
+
 import {
-  DEFAULT_LOADOUTS,
   WEAPONS,
-  computeWeaponStats,
 } from './weapons';
 import { OPERATORS } from './operators';
-import {
-  BOMB_FUSE_SEC,
-  BOMB_PLANT_SEC,
-  GAME_MODES,
-  HITSCAN_THRESHOLD_METERS,
-  advanceHoldProgress,
-  canPlayerDefuseBomb,
-  computeProjectileBaseDamage,
-  computeShotRecoil,
-  evaluateEmpRing,
-  evaluateHybridBallistics,
-  getDefuseDuration,
-  getUnlockedScorestreak,
-  resolveRoundEconomy,
-  selectSafeSpawn,
-} from './rules';
-import { createMaterialLibrary, type MaterialLibrary } from './textures';
-import {
-  buildOperatorModel,
-  buildTurretModel,
-  buildWeaponViewmodel,
-  createVolumetricSmokeMaterial,
-} from './models';
-import {
-  buildArena,
-  type ArenaBuildResult,
-  type ArenaSkyConfig,
-  type ColliderBox,
-} from './maps';
+
 import { TacticalAudio } from './audio';
+
 import {
-  computeReloadPose,
-  createBodycamState,
-  stepBodycamRig,
-  triggerBodycamShotImpulse,
-  triggerLandingImpulse,
-  type BodycamState,
-} from './bodycam';
-import {
-  canEnemyPerceiveTarget,
-  evaluateSoundStimulus,
-  findBestCoverSpot,
-  propagateSquadAlert,
-  type SoundStimulusInput,
-} from './tacticalAi';
-import {
-  computeDamageIndicatorAngle,
-  computeInspectPose,
-  computeNearMissFactor,
-} from './combatFeedback';
-import {
-  createBreathHoldState,
-  cycleFireMode,
-  getFireModeModifiers,
-  getShotHeatDelta,
-  getSupportedFireModes,
   stepBarrelHeat,
   stepBreathHold,
   type BreathHoldState,
 } from './fireControl';
-import {
-  computeSuppressionCutoffHz,
-  createInactivePing,
-  projectWorldPointToScreen,
-  stepSuppression,
-  type ActivePingState,
-} from './tacticalPing';
-import { computeWorldBearingDeg, evaluateMultiKill } from './tacticalCompass';
-import {
-  computeBlastFalloff,
-  computeLaserSpreadMultiplier,
-  evaluateBarrelDamage,
-} from './tacticalEnvironment';
+
 import type {
   ComputedWeaponStats,
-  EnemyArchetype,
   FireMode,
-  GameModeId,
-  GamePhase,
-  KillFeedEntry,
   OperatorId,
-  RadarBlip,
-  RoundEconomyState,
-  RoundPhase,
-  SurfaceMaterial,
-  WallbangMaterial,
   WeaponId,
-  WeaponLoadout,
 } from './types';
-import { detectSoftwareWebGL, toVec4Node } from './engineUtils';
-import type {
-  ActiveProjectile,
-  ActiveSmoke,
-  ActiveTurret,
-  DebrisPiece,
-  EnemyActor,
-  EngineCallbacks,
-  GraphicsQuality,
-  GraphicsSettings,
-  HazardBarrelRuntime,
-  ParticleSlot,
-  ShellSlot,
-} from './engineTypes';
+
 import {
   _dir,
   _forward,
@@ -158,54 +64,7 @@ import {
   _v2,
   _v3,
 } from './engineScratch';
-import {
-  ejectBrassShell,
-  initVfxPools,
-  spawnParticles,
-  spawnTracer,
-  stampBulletDecal,
-  updateSmokesAndParticles,
-  type TracerSlot,
-  type VfxContext,
-} from './vfxParticles';
-import {
-  handleContextMenu,
-  handleKeyDown,
-  handleKeyUp,
-  handleMouseDown,
-  handleMouseMove,
-  handleMouseUp,
-  handlePointerLockChange,
-  handleVisibilityChange,
-  handleWindowBlur,
-  type InputContext,
-} from './engineInput';
-import { updateEnemies, type EnemyDirectorContext } from './enemyDirector';
-import {
-  damageHazardBarrel,
-  detonateHazardBarrel,
-  spawnHazardBarrels,
-  updateHazardBarrels,
-  type HazardBarrelContext,
-} from './hazardBarrels';
-import {
-  applyDamageToEnemy,
-  applyDamageToPlayer,
-  respawnPlayerSafe,
-  spawnProjectile,
-  updateProjectiles,
-  type CombatContext,
-} from './combatDamage';
-import {
-  equipArmorPlate,
-  throwFlashbang,
-  throwVolumetricSmoke,
-  triggerOperatorAbility,
-  triggerScorestreak,
-  triggerTacticalPing,
-  updateLaserSight,
-  type AbilitiesContext,
-} from './operatorAbilities';
+
 import {
   cycleActiveFireMode,
   getActiveFireMode,
@@ -217,46 +76,7 @@ import {
   tryFireWeapon,
   type WeaponsContext,
 } from './weaponsRuntime';
-import {
-  collidesPoint,
-  getGroundSurfaceMaterial,
-  tryStartSlide,
-  updateCameraRig,
-  updatePlayerMovement,
-  type MovementContext,
-} from './movementController';
-import {
-  setMode,
-  setOperator,
-  setPrimaryWeapon,
-  setLoadout,
-  setMuted,
-  playUiClick,
-  setGraphicsSettings,
-  setBuyMenuOpen,
-  purchaseItem,
-  startMatch,
-  pauseGame,
-  resumeGame,
-  returnToTitle,
-  resetAmmoPools,
-  clearDynamicWorldObjects,
-  loadArenaForMode,
-  startRoundOrSession,
-  spawnEnemies,
-  finishOtukenRound,
-  triggerMatchEnd,
-  finalizeMatchEnd,
-  showBanner,
-  getCurrentCallout,
-  getInteractPromptKey,
-  type MatchContext,
-} from './matchLifecycle';
-import {
-  updateModeRulesAndInteractables,
-  updateTitleFlyover,
-  type ModeRulesContext,
-} from './modeRules';
+
 import {
   damageDestructibleProp,
   notifyEnemiesOfSound,
