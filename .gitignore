@@ -6,3 +6,11 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# AI Studio export artefacts: 70 files / ~15 MB of editor scratch media that has nothing
+# to do with the game. Kept on disk, no longer versioned.
+.aistudio/
+
+# Stale bun lockfile: npm is the supported install path for this project
+# (`npm install --legacy-peer-deps`), and keeping two lockfiles lets versions drift.
+bun.lock
