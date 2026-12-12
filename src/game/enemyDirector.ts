@@ -16,8 +16,7 @@ import {
 } from './tacticalAi';
 import { computeNearMissFactor } from './combatFeedback';
 import { selectSafeSpawn } from './rules';
-import type { EnemyActor } from './engineTypes';
-import type { ActiveSmoke } from './engineTypes';
+import type { ActiveSmoke, ActiveTurret, EnemyActor } from './engineTypes';
 import type { GameModeId, OperatorId } from './types';
 import { _dir, _v1, _v2 } from './engineScratch';
 
@@ -49,6 +48,8 @@ export interface EnemyDirectorContext {
   collidesPoint(x: number, z: number, r: number, y?: number): boolean;
   spawnTracer(from: THREE.Vector3, to: THREE.Vector3, colorHex?: number): void;
   applyDamageToPlayer(dmg: number, headshot: boolean, srcX: number, srcZ: number): void;
+  activeTurret: ActiveTurret | null;
+  applyDamageToTurret(amount: number): void;
 }
 
 /** Advances every hostile actor by one frame (movement, cover, perception, firing). */
@@ -353,13 +354,25 @@ export function updateEnemies(ctx: EnemyDirectorContext, dt: number): void {
         const accuracy = e.archetype === 'marksman' ? 0.58 : 0.42;
         const hitRoll = Math.random() < accuracy && hasLos;
         const dmg = e.archetype === 'marksman' ? 16 : e.archetype === 'heavy' ? 9 : 8;
+
+        // A deployed turret that is closer than the player becomes the burst's target.
+        // Without this the turret's 200 HP was unreachable: nothing ever reduced it, so the
+        // hp <= 0 branch in updateTurret was dead code and Bilge's turret could only expire.
+        const turret = ctx.activeTurret;
+        const turretDist = turret ? Math.hypot(turret.x - e.x, turret.z - e.z) : Infinity;
+        const shootingTurret = turret !== null && turretDist < dist;
+
         _v1.set(e.x, e.y + 1.25, e.z);
-        _v2.set(
-          ctx.px + (Math.random() - 0.5) * 0.6,
-          ctx.py + 1.35 + (Math.random() - 0.5) * 0.4,
-          ctx.pz + (Math.random() - 0.5) * 0.6
-        );
-        ctx.spawnTracer(_v1, _v2, 0xf59e0b);
+        if (shootingTurret) {
+          _v2.set(turret.x, turret.y + 0.9, turret.z);
+        } else {
+          _v2.set(
+            ctx.px + (Math.random() - 0.5) * 0.6,
+            ctx.py + 1.35 + (Math.random() - 0.5) * 0.4,
+            ctx.pz + (Math.random() - 0.5) * 0.6
+          );
+        }
+        ctx.spawnTracer(_v1, _v2, shootingTurret ? 0x2dd4bf : 0xf59e0b);
         ctx.audio.playSpatialGunshot(
           e.archetype === 'marksman' ? 'bora338' : e.archetype === 'heavy' ? 'ak38' : 'mpt76x',
           false,
@@ -368,7 +381,9 @@ export function updateEnemies(ctx: EnemyDirectorContext, dt: number): void {
           ctx.yaw,
           e.y + 1.25 - (ctx.py + 1.35)
         );
-        if (hitRoll) {
+        if (shootingTurret) {
+          if (Math.random() < accuracy) ctx.applyDamageToTurret(dmg);
+        } else if (hitRoll) {
           ctx.applyDamageToPlayer(dmg, false, e.x, e.z);
         } else {
           const nm = computeNearMissFactor(ctx.px, ctx.pz, ctx.yaw, _v2.x, _v2.z, 2.4);

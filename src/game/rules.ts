@@ -148,6 +148,12 @@ export function advanceHoldProgress(
 
 /**
  * In 5v5 Otuken Guard, an attacker cannot defuse their own planted Data Core.
+ *
+ * NOTE: this branch is currently unreachable in play. Otuken is implemented with the player
+ * always on the attacking side (only the player can plant), so `bombPlantedByPlayer` is
+ * always true whenever a bomb exists, and the defuse kit / defuse hold are dead content.
+ * Making them live needs enemy-side bomb planting (a feature, not a bug fix) — tracked in
+ * the audit report rather than silently deleted, because the rule itself is correct.
  */
 export function canPlayerDefuseBomb(bombPlanted: boolean, plantedByPlayer: boolean): boolean {
   return bombPlanted && !plantedByPlayer;
@@ -171,7 +177,11 @@ export function resolveRoundEconomy(
   eliminationsThisRound: number,
   plantedOrDefused: boolean
 ): RoundEconomyState {
-  const killBonus = eliminationsThisRound * 300;
+  // Kills already pay out 300 credits the moment they land (combatDamage). Adding a
+  // per-elimination bonus here again made every Otuken kill worth 600. The immediate
+  // reward is the one that must stay: raid/BR/caravan never call this function, so it is
+  // their only kill income. `eliminationsThisRound` is kept for the round stat sheet.
+  void eliminationsThisRound;
   const objBonus = plantedOrDefused ? 500 : 0;
 
   let nextLosses = state.consecutiveLosses;
@@ -187,7 +197,7 @@ export function resolveRoundEconomy(
 
   const nextCredits = Math.min(
     MAX_CREDITS,
-    Math.max(MIN_CREDITS, state.credits + roundReward + killBonus + objBonus)
+    Math.max(MIN_CREDITS, state.credits + roundReward + objBonus)
   );
 
   return {

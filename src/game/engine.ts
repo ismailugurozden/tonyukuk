@@ -195,7 +195,7 @@ import {
   pushHudSnapshot,
   type HudSnapshotContext,
 } from './hudSnapshot';
-import { updateTurret, type TurretContext } from './turretRuntime';
+import { applyDamageToTurret, updateTurret, type TurretContext } from './turretRuntime';
 import { updateWeaponsAndAbility, type WeaponsTickContext } from './weaponsTick';
 import { update, type EngineLoopContext } from './engineLoop';
 import {
@@ -966,6 +966,10 @@ export class SentinelsEngine {
     attackerZ?: number
   ): void {
     applyDamageToPlayer(this.combatContext, amount, isExplosive, attackerX, attackerZ);
+  }
+
+  private applyDamageToTurret(amount: number): void {
+    applyDamageToTurret(this.turretContext, amount);
   }
 
   private respawnPlayerSafe(): void {

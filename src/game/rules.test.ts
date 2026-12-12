@@ -145,12 +145,14 @@ test('MR12 economy clamps credits (800-16000), escalates loss bonus, and respect
     armorTier: 0 as const,
   };
 
+  // Kills pay their 300 credits immediately in combatDamage; the round payout is
+  // round reward + objective bonus only, so a kill is no longer worth 600.
   const afterLoss1 = resolveRoundEconomy(initial, false, 1, false);
-  assert.equal(afterLoss1.credits, 800 + 1400 + 300);
+  assert.equal(afterLoss1.credits, 800 + 1400);
   assert.equal(afterLoss1.consecutiveLosses, 1);
 
   const afterLoss2 = resolveRoundEconomy(afterLoss1, false, 0, false);
-  assert.equal(afterLoss2.credits, 2500 + 1900);
+  assert.equal(afterLoss2.credits, 2200 + 1900);
 
   const capped = resolveRoundEconomy({ ...initial, credits: 15500 }, true, 3, true);
   assert.equal(capped.credits, MAX_CREDITS);

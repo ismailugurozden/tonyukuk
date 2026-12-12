@@ -361,11 +361,9 @@ export function updateModeRulesAndInteractables(ctx: ModeRulesContext, dt: numbe
         ctx.resetAmmoPools();
         ctx.audio.playAbility(500, 1020);
       } else if (inter.type === 'extract') {
-        ctx.extractProgress = Math.min(1, ctx.extractProgress + 0.34);
+        // Extraction is a HOLD objective (see the continuous block below). Granting +0.34
+        // per E press let three taps skip the hold entirely and win the match instantly.
         ctx.audio.playAbility(480, 880);
-        if (ctx.extractProgress >= 1) {
-          ctx.triggerMatchEnd(true);
-        }
       }
       ctx.pushHudSnapshot();
     }

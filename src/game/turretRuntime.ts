@@ -39,7 +39,6 @@ import {
   type TracerSlot,
   type VfxContext,
 } from './vfxParticles';
-
 import {
   applyDamageToEnemy,
   applyDamageToPlayer,
@@ -61,7 +60,46 @@ export interface TurretContext {
 
   applyDamageToEnemy(     enemy: EnemyActor,     dmg: number,     headshot: boolean,     weaponId: WeaponId   ): void;
   disposeObject3D(root: THREE.Object3D): void;
+  spawnParticles(
+    x: number,
+    y: number,
+    z: number,
+    count: number,
+    colorHex: number,
+    speed: number
+  ): void;
   spawnTracer(from: THREE.Vector3, to: THREE.Vector3, colorHex?: number): void;
+}
+
+/**
+ * Damages the deployed turret. Enemies call this when they pick it as their target.
+ *
+ * The turret spawns with 200 HP but nothing ever reduced it, so the `hp <= 0` branch in
+ * updateTurret was unreachable and Bilge's turret could only expire — never be destroyed.
+ * A player-deployed auto-turret that cannot be shot is a balance hole, so incoming fire now
+ * runs through this entry point.
+ */
+export function applyDamageToTurret(ctx: TurretContext, amount: number): void {
+  const turret = ctx.activeTurret;
+  if (!turret || amount <= 0) return;
+
+  turret.hp = Math.max(0, turret.hp - amount);
+  ctx.spawnParticles(
+    turret.x,
+    turret.y + 0.9,
+    turret.z,
+    Math.min(10, 3 + Math.round(amount * 0.4)),
+    0x2dd4bf,
+    3.4
+  );
+  ctx.audio.playImpact('metal');
+
+  if (turret.hp <= 0) {
+    ctx.scene.remove(turret.root);
+    ctx.disposeObject3D(turret.root);
+    ctx.activeTurret = null;
+    ctx.audio.playExplosion();
+  }
 }
 
 export function updateTurret(ctx: TurretContext, dt: number): void {

@@ -19,8 +19,7 @@ import { WEAPONS } from './weapons';
 import { evaluateMultiKill } from './tacticalCompass';
 import { findBestCoverSpot } from './tacticalAi';
 import { triggerBodycamShotImpulse, type BodycamState } from './bodycam';
-import type { EnemyActor } from './engineTypes';
-import type { ActiveProjectile } from './engineTypes';
+import type { ActiveProjectile, ActiveTurret, EnemyActor } from './engineTypes';
 import type { GameModeId, KillFeedEntry, OperatorId, RoundEconomyState, WeaponId } from './types';
 
 export interface CombatContext {
@@ -33,6 +32,7 @@ export interface CombatContext {
   mode: GameModeId;
   operatorId: OperatorId;
   abilityState: string;
+  abilityTimer: number;
   phase: string;
   pendingOutcome: boolean;
 
@@ -46,6 +46,10 @@ export interface CombatContext {
   maxArmor: number;
   shieldHp: number;
   shieldMesh: THREE.Mesh | null;
+  activeTurret: ActiveTurret | null;
+  scene: THREE.Scene;
+
+  disposeObject3D(root: THREE.Object3D): void;
 
   cameraTrauma: number;
   suppression: number;
@@ -294,6 +298,19 @@ export function respawnPlayerSafe(ctx: CombatContext): void {
   ctx.py = 0;
   ctx.hp = ctx.maxHp;
   ctx.armor = ctx.maxArmor;
+
+  // Death ends any active ability. Without this a raid respawn kept Tugrul's shield
+  // absorbing from every angle or Bilge's turret shooting for the rest of the match.
+  ctx.abilityState = 'cooldown';
+  ctx.abilityTimer = 0;
+  ctx.shieldHp = 0;
+  if (ctx.shieldMesh) ctx.shieldMesh.visible = false;
+  if (ctx.activeTurret) {
+    ctx.scene.remove(ctx.activeTurret.root);
+    ctx.disposeObject3D(ctx.activeTurret.root);
+    ctx.activeTurret = null;
+  }
+
   ctx.audio.playAbility(340, 600);
 }
 
