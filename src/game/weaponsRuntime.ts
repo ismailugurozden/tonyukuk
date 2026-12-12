@@ -154,6 +154,7 @@ import {
   _mat4,
   _quat,
   _right,
+  _up,
   _v1,
   _v2,
   _v3,
@@ -478,15 +479,24 @@ export function tryFireWeapon(ctx: WeaponsContext, isTriggerPull = true): void {
     }
     const worldMeshes = ctx.arena ? ctx.arena.shootableMeshes : [];
 
+    // Dispersion is anchored to the reticle, so the random offsets must ride the camera's
+    // own right/up basis. The previous form added raw world X/Y to the direction vector,
+    // which skewed the cone with yaw — looking east folded the "horizontal" spread onto the
+    // view axis itself, while looking north put it fully across. Camera basis (rather than a
+    // world-up cross product) also survives bodycam roll. Read once per shot: it cannot
+    // change between pellets.
+    ctx.camera.updateWorldMatrix(true, false);
+    const camBasis = ctx.camera.matrixWorld.elements;
+    _right.set(camBasis[0], camBasis[1], camBasis[2]).normalize();
+    _up.set(camBasis[4], camBasis[5], camBasis[6]).normalize();
+
     for (let p = 0; p < weapon.pellets; p++) {
       const spreadX = (Math.random() - 0.5) * effectiveSpread * 2;
       const spreadY = (Math.random() - 0.5) * effectiveSpread * 2;
 
       ctx.camera.getWorldPosition(_v1);
       ctx.camera.getWorldDirection(_dir);
-      _dir.x += spreadX;
-      _dir.y += spreadY;
-      _dir.normalize();
+      _dir.addScaledVector(_right, spreadX).addScaledVector(_up, spreadY).normalize();
 
       const maxDist = weapon.isMelee ? 2.6 : 160;
       ctx.raycaster.set(_v1, _dir);

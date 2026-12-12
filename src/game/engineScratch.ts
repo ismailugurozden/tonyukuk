@@ -15,6 +15,7 @@ export const _v3 = new THREE.Vector3();
 export const _dir = new THREE.Vector3();
 export const _forward = new THREE.Vector3();
 export const _right = new THREE.Vector3();
+export const _up = new THREE.Vector3();
 export const _laserRail = new THREE.Vector3();
 export const _laserTarget = new THREE.Vector3();
 export const _mat4 = new THREE.Matrix4();
