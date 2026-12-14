@@ -19,11 +19,22 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { applyDamageToEnemy, respawnPlayerSafe, type CombatContext } from './combatDamage';
-import { finishOtukenRound, triggerMatchEnd, type MatchContext } from './matchLifecycle';
+import {
+  finishOtukenRound,
+  purchaseItem,
+  setOperator,
+  triggerMatchEnd,
+  type MatchContext,
+} from './matchLifecycle';
+import {
+  updatePlayerMovement,
+  type MovementContext,
+} from './movementController';
 import { updateModeRulesAndInteractables, type ModeRulesContext } from './modeRules';
 import { applyDamageToTurret, updateTurret, type TurretContext } from './turretRuntime';
 import { resolveRoundEconomy } from './rules';
-import type { RoundPhase } from './types';
+import type { RoundPhase, WeaponLoadout } from './types';
+import { computeWeaponStats } from './weapons';
 
 /** Minimal stand-in for THREE.Vector3/Group used by the paths under test. */
 const stubObject3D = () => ({ visible: true, rotation: { x: 0, y: 0, z: 0 } });
@@ -47,6 +58,8 @@ function makeAudioStub() {
     playSpatialGunshot: record('playSpatialGunshot'),
     playDamageTaken: record('playDamageTaken'),
     playBulletWhiz: record('playBulletWhiz'),
+    playReload: record('playReload'),
+    playLowAmmoClick: record('playLowAmmoClick'),
     setSuppressionMuffle: record('setSuppressionMuffle'),
     unlock: record('unlock'),
     playUiClick: record('playUiClick'),
@@ -498,3 +511,203 @@ function makeEnemyDamageContext(): Record<string, any> {
     bodycam: {},
   };
 }
+
+test('Otuken blocks purchases outside the buy phase', () => {
+  const ctx = makeRoundContext();
+  ctx.mode = 'otuken_5v5';
+  ctx.roundPhase = 'active';
+  ctx.economy = { ...ctx.economy, credits: 5000 };
+  ctx.rebuildViewmodel = () => {};
+  ctx.setPrimaryWeapon = () => {};
+
+  const boughtMidRound = purchaseItem(ctx as unknown as MatchContext, 'armor_lv2');
+  assert.equal(boughtMidRound, false, 'mid-round purchase must be refused');
+  assert.equal(ctx.economy.credits, 5000, 'refusal must not spend credits');
+
+  ctx.roundPhase = 'buy';
+  const boughtInBuy = purchaseItem(ctx as unknown as MatchContext, 'armor_lv2');
+  assert.equal(boughtInBuy, true, 'buy phase must allow purchasing');
+  assert.equal(ctx.economy.credits, 5000 - 650);
+});
+
+test('Operator swap clears the previous operator ability state', () => {
+  const removed: unknown[] = [];
+  const disposed: unknown[] = [];
+  const ctx = makeRoundContext();
+  ctx.operatorId = 'tugrul';
+  ctx.abilityState = 'active';
+  ctx.abilityTimer = 4;
+  ctx.shieldHp = 120;
+  ctx.shieldMesh = { visible: true };
+  ctx.activeTurret = { root: { name: 'turret-root' }, headPivot: stubObject3D() };
+  ctx.scene = { add: () => {}, remove: (o: unknown) => removed.push(o) };
+  ctx.disposeObject3D = (o: unknown) => disposed.push(o);
+
+  setOperator(ctx as unknown as MatchContext, 'bilge');
+
+  assert.equal(ctx.operatorId, 'bilge');
+  assert.equal(ctx.abilityState, 'ready', 'new operator starts ready');
+  assert.equal(ctx.shieldHp, 0, 'old shield must not carry over');
+  assert.equal(ctx.shieldMesh.visible, false);
+  assert.equal(ctx.activeTurret, null, 'old turret must be torn down');
+  assert.equal(removed.length, 1);
+  assert.equal(disposed.length, 1);
+});
+
+test('Zipline ride ends at the cable endpoint instead of dropping to the floor', () => {
+  const ctx = makeMovementContext();
+  ctx.ziplineActive = true;
+  ctx.ziplineT = 1;
+  ctx.ziplineFrom.set(0, 8, 0);
+  ctx.ziplineTo.set(40, 6.5, 0);
+
+  updatePlayerMovement(ctx as unknown as MovementContext, 0.016);
+
+  assert.equal(ctx.ziplineActive, false, 'ride must finish');
+  assert.equal(ctx.py, 6.5, 'must land on the cable endpoint, not y=0');
+  assert.equal(ctx.vy, 0, 'vertical velocity must not carry over');
+  assert.equal(ctx.grounded, true, 'player must be grounded on arrival');
+});
+
+test('Vaulting requires a real cover height and a grounded player', () => {
+  const box = {
+    minX: -1,
+    maxX: 1,
+    minZ: -1,
+    maxZ: 1,
+    minY: 0,
+    maxY: 1.0,
+    vaultable: true,
+    disabled: false,
+  };
+
+  // Low lip: stepping up is fine, but it must not trigger the vault launch impulse.
+  const lowLip = makeMovementContext();
+  lowLip.arena.colliders = [{ ...box, maxY: 0.3 }];
+  lowLip.heldKeys.add('Space');
+  updatePlayerMovement(lowLip as unknown as MovementContext, 0.016);
+  assert.equal(lowLip.vy, 0, 'a 30 cm lip must not apply the vault boost');
+
+  // Chest-high cover while grounded: mantle is allowed.
+  const grounded = makeMovementContext();
+  grounded.arena.colliders = [box];
+  grounded.heldKeys.add('Space');
+  updatePlayerMovement(grounded as unknown as MovementContext, 0.016);
+  assert.ok(grounded.py > 0.9, `grounded mantle should climb, got ${grounded.py}`);
+  assert.equal(grounded.vy, 3.2, 'vault must apply its upward impulse');
+
+  // Same box while airborne: no climb, which closes the airborne ladder exploit.
+  const airborne = makeMovementContext({ grounded: false });
+  airborne.arena.colliders = [box];
+  airborne.heldKeys.add('Space');
+  updatePlayerMovement(airborne as unknown as MovementContext, 0.016);
+  assert.equal(airborne.py, 0, 'airborne mantle must be refused');
+  assert.equal(airborne.vy, 0, 'airborne mantle must not launch the player');
+});
+
+/** Movement stub: the fields updatePlayerMovement reads on the paths under test. */
+function makeMovementContext(overrides: Record<string, unknown> = {}): Record<string, any> {
+  const vec = (x = 0, y = 0, z = 0) => ({
+    x,
+    y,
+    z,
+    set(nx: number, ny: number, nz: number) {
+      this.x = nx;
+      this.y = ny;
+      this.z = nz;
+      return this;
+    },
+  });
+  return {
+    arena: {
+      colliders: [],
+      shootableMeshes: [],
+      enemySpawns: [],
+      ramps: [],
+      surfaceZones: [],
+      arenaBound: 60,
+    },
+    audio: makeAudioStub(),
+    bodycam: {
+      breathPhase: 0,
+      gaitPhase: 0,
+      strafe: 0,
+      landingOffset: 0,
+      landingVel: 0,
+      reloadPhase: 0,
+    },
+    breathHold: { stamina: 1, holding: false, exhausted: false },
+    buyMenuOpen: false,
+    camera: { position: vec(), rotation: { set: () => {} }, fov: 75 },
+    cameraMode: 'fpp',
+    cameraTrauma: 0,
+    coyoteTimer: 0,
+    crouchToggle: false,
+    frameLookDeltaPitch: 0,
+    frameLookDeltaYaw: 0,
+    grounded: true,
+    heldKeys: new Set<string>(),
+    inspectDuration: 0,
+    inspectTimer: 0,
+    isCrouching: false,
+    jumpBufferTimer: 0,
+    mouseAdsHeld: false,
+    operatorId: 'borte',
+    peekTilt: 0,
+    pitch: 0,
+    plateTimer: 0,
+    px: 0,
+    py: 0,
+    pz: 0,
+    recoilKickZ: 0,
+    recoilPitch: 0,
+    recoilYaw: 0,
+    reloadDuration: 0,
+    reloadTimer: 0,
+    reloading: false,
+    slideCooldown: 0,
+    slideDirX: 0,
+    slideDirZ: 0,
+    slideTimer: 0,
+    stepDistAcc: 0,
+    tppAvatar: null,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    walkDist: 0,
+    weaponMount: { visible: true },
+    yaw: 0,
+    ziplineActive: false,
+    ziplineFrom: vec(),
+    ziplineT: 0,
+    ziplineTo: vec(),
+    getActiveWeaponId: () => 'mpt76x',
+    getNearInteractable: () => null,
+    getWeaponStats: () => ({ moveSpeed: 5.2, magSize: 30 }),
+    notifyEnemiesOfSound: () => {},
+    pushHudSnapshot: () => {},
+    ...overrides,
+  };
+}
+
+test('Bolt-action magazine penalty rounds symmetrically and honours the floor', () => {
+  const bare: WeaponLoadout = {
+    muzzle: 'muz_none',
+    optic: 'opt_none',
+    stock: 'stk_none',
+    magazine: 'mag_none',
+    underbarrel: 'und_none',
+  };
+
+  // bora338 ships 5 rounds. mag_ap is -5, scaled to 30% for the bolt action -> -1.5.
+  // Math.round(-1.5) is -1 in JS and gave 4 rounds; the intended penalty is 2 -> 3.
+  const apRounds = computeWeaponStats('bora338', { ...bare, magazine: 'mag_ap' }).magSize;
+  assert.equal(apRounds, 3, 'AP magazine must be a 2-round penalty, not 1');
+
+  // The floor still protects the bolt action from over-shrinking.
+  assert.ok(apRounds >= 3);
+
+  // A 30-round rifle with the extended mag gains its full +10.
+  const extended = computeWeaponStats('mpt76x', { ...bare, magazine: 'mag_extended' }).magSize;
+  assert.equal(extended, 40);
+});

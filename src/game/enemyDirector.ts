@@ -11,6 +11,7 @@ import type { TacticalAudio } from './audio';
 import type { ArenaBuildResult } from './maps';
 import {
   canEnemyPerceiveTarget,
+  computeHitChance,
   findBestCoverSpot,
   propagateSquadAlert,
 } from './tacticalAi';
@@ -51,6 +52,10 @@ export interface EnemyDirectorContext {
   activeTurret: ActiveTurret | null;
   applyDamageToTurret(amount: number): void;
 }
+
+/** Perception/fire envelope per archetype: marksmen reach further than everyone else. */
+const MARKS_MARKSMAN_RANGE = 52;
+const MARKS_STANDARD_RANGE = 34;
 
 /** Advances every hostile actor by one frame (movement, cover, perception, firing). */
 export function updateEnemies(ctx: EnemyDirectorContext, dt: number): void {
@@ -351,7 +356,14 @@ export function updateEnemies(ctx: EnemyDirectorContext, dt: number): void {
       if (e.fireCooldown <= 0 && e.burstRemaining > 0) {
         e.burstRemaining--;
         e.fireCooldown = e.archetype === 'heavy' ? 0.16 : 0.14;
-        const accuracy = e.archetype === 'marksman' ? 0.58 : 0.42;
+        // Hit chance must fall off with range: a flat 42/58% meant a marksman 50 m away was
+        // exactly as lethal as one at 5 m, which erased the point of closing distance.
+        // Full accuracy inside the archetype's sweet spot, tapering to a floor at max range.
+        const accuracy = computeHitChance(
+          e.archetype === 'marksman' ? 0.58 : 0.42,
+          dist,
+          e.archetype === 'marksman' ? MARKS_MARKSMAN_RANGE : MARKS_STANDARD_RANGE
+        );
         const hitRoll = Math.random() < accuracy && hasLos;
         const dmg = e.archetype === 'marksman' ? 16 : e.archetype === 'heavy' ? 9 : 8;
 

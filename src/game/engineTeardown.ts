@@ -127,7 +127,6 @@ export interface EngineTeardownContext {
 export function dispose(ctx: EngineTeardownContext): void {
     ctx.disposed = true;
     cancelAnimationFrame(ctx.frameId);
-    clearTimeout(ctx.frameId);
     window.removeEventListener('keydown', ctx.onKeyDown);
     window.removeEventListener('keyup', ctx.onKeyUp);
     window.removeEventListener('mousedown', ctx.onMouseDown);

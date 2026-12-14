@@ -350,6 +350,11 @@ export function tryFireWeapon(ctx: WeaponsContext, isTriggerPull = true): void {
     const effectiveSpread =
       recoil.spreadRad *
       fmMods.spreadMult *
+      // Attachment dispersion (underbarrel grips, laser module, magazine ergonomics) was
+      // computed into stats.hipfireSpread but never read anywhere, so Gunsmith spread bars
+      // moved without changing the game. Re-based against the bare gun's own spread so the
+      // number is a true ratio rather than an absolute radius.
+      (weapon.randomSpread > 0 ? stats.hipfireSpread / weapon.randomSpread : 1) *
       computeLaserSpreadMultiplier(ctx.laserOn, ctx.mouseAdsHeld) *
       (ctx.breathHold.holding ? 0.55 : 1.0);
     ctx.shotIndexInSpray++;

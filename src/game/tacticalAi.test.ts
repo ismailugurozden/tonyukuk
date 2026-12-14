@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   canEnemyPerceiveTarget,
+  computeHitChance,
   evaluateSoundStimulus,
   findBestCoverSpot,
+  MIN_RANGE_ACCURACY,
   propagateSquadAlert,
   type CoverBox,
 } from './tacticalAi';
@@ -134,4 +136,28 @@ test('Squad radio alert wakes nearby living unstunned allies within range only',
     { id: 'e5', x: 5, z: 5, alive: false, stunned: false, alertLevel: 0 },
   ]);
   assert.deepEqual(alerted, ['e2']);
+});
+
+test('Enemy hit chance falls off with range and bottoms out instead of reaching zero', () => {
+  // Inside the sweet spot the shooter keeps full accuracy.
+  assert.equal(computeHitChance(0.58, 5, 52), 0.58);
+  assert.equal(computeHitChance(0.58, 12, 52), 0.58);
+
+  // Monotonically decreasing past the sweet spot: this is the property that was missing,
+  // where a marksman at 50 m was exactly as lethal as one at 5 m.
+  const near = computeHitChance(0.58, 20, 52);
+  const mid = computeHitChance(0.58, 36, 52);
+  const far = computeHitChance(0.58, 52, 52);
+  assert.ok(near > mid && mid > far, `expected ${near} > ${mid} > ${far}`);
+
+  // A floor keeps distant enemies threatening rather than harmless.
+  assert.equal(far, MIN_RANGE_ACCURACY);
+  assert.ok(MIN_RANGE_ACCURACY > 0);
+
+  // Degenerate input must not produce NaN or throw. A non-finite distance is treated as
+  // "point blank" and keeps full accuracy; an unusable range degrades to the floor.
+  assert.equal(computeHitChance(0.42, Number.NaN, 34), 0.42);
+  assert.equal(computeHitChance(0.42, 30, 0), MIN_RANGE_ACCURACY);
+  assert.equal(computeHitChance(0.42, 40, 34), MIN_RANGE_ACCURACY);
+  assert.ok(Number.isFinite(computeHitChance(0.42, 20, 34)));
 });

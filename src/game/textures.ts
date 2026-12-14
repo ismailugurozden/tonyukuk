@@ -965,21 +965,40 @@ export function createMaterialLibrary(
       url,
       (baseTex) => {
         const img = baseTex.image as HTMLImageElement;
-        // Cache Sobel normal/roughness canvas outputs once per photo image to avoid redundant 256x256 pixel passes
-        const derivedBase =
-          img && img.width > 0
-            ? deriveNormalAndRoughnessMaps(
-                img,
-                targets[0].sobelStrength,
-                targets[0].minRough,
-                targets[0].maxRough,
-                targets[0].repeatX,
-                targets[0].repeatY,
-                maxAniso
-              )
-            : null;
+        // Derive Sobel normal/roughness once per distinct tuning profile rather than once
+        // per image. Every target used to receive targets[0]'s parameters, so the stone,
+        // boulder and mountain profiles below were silently ignored. Grouping by profile
+        // keeps the "avoid redundant 256x256 pixel passes" intent while honouring each
+        // material's own sobelStrength/minRough/maxRough.
+        const derivedByProfile = new Map<
+          string,
+          ReturnType<typeof deriveNormalAndRoughnessMaps> | null
+        >();
+        const deriveFor = (cfg: (typeof targets)[number]) => {
+          // Tiling is applied per material via `repeat.set` afterwards, so it must not take
+        // part in the cache key - that would rerun the pixel pass for identical tuning.
+        const key = `${cfg.sobelStrength}|${cfg.minRough}|${cfg.maxRough}`;
+          if (!derivedByProfile.has(key)) {
+            derivedByProfile.set(
+              key,
+              img && img.width > 0
+                ? deriveNormalAndRoughnessMaps(
+                    img,
+                    cfg.sobelStrength,
+                    cfg.minRough,
+                    cfg.maxRough,
+                    cfg.repeatX,
+                    cfg.repeatY,
+                    maxAniso
+                  )
+                : null
+            );
+          }
+          return derivedByProfile.get(key) ?? null;
+        };
 
         targets.forEach((cfg, idx) => {
+          const derivedBase = deriveFor(cfg);
           if (!cfg.skipAlbedo) {
             const albedo = idx === 0 ? baseTex : baseTex.clone();
             albedo.wrapS = THREE.RepeatWrapping;

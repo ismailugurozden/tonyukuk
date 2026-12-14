@@ -179,7 +179,12 @@ export function updatePlayerMovement(ctx: MovementContext, dt: number): void {
       ctx.pz = THREE.MathUtils.lerp(ctx.ziplineFrom.z, ctx.ziplineTo.z, ctx.ziplineT);
       if (ctx.ziplineT >= 1) {
         ctx.ziplineActive = false;
-        ctx.py = 0;
+        // Land on the cable's own endpoint. Snapping to y=0 dropped the player from the
+        // cable height no matter where the zipline ended, which threw you through the
+        // platform you had just ridden to (and past any floor collider).
+        ctx.py = ctx.ziplineTo.y;
+        ctx.vy = 0;
+        ctx.grounded = true;
       }
       return;
     }
@@ -283,8 +288,18 @@ export function updatePlayerMovement(ctx: MovementContext, dt: number): void {
           candZ + playerRadius > box.minZ &&
           candZ - playerRadius < box.maxZ
         ) {
-          // Vault / Mantle over 60-210 cm cover when pressing Space!
-          if (box.vaultable && ctx.heldKeys.has('Space') && box.maxY - ctx.py <= 2.1) {
+          // Vault / mantle over low cover when pressing Space. Two guards were missing:
+          // there was no minimum height (so a 5 cm lip teleported you up) and the check ran
+          // while airborne, so tapping Space mid-jump let you climb an unlimited stack of
+          // vaultable boxes. Mantling now requires being grounded and real cover height.
+          const coverRise = box.maxY - ctx.py;
+          if (
+            box.vaultable &&
+            ctx.heldKeys.has('Space') &&
+            ctx.grounded &&
+            coverRise > 0.55 &&
+            coverRise <= 2.1
+          ) {
             ctx.py = Math.max(ctx.py, box.maxY + 0.05);
             ctx.vy = Math.max(ctx.vy, 3.2);
             return false;

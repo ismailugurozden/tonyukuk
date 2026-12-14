@@ -261,6 +261,16 @@ export default function App() {
       onPhaseChange: (nextPhase) => setPhase(nextPhase),
       onMatchEnd: (stats) => setMatchStats(stats),
       onBuyMenuToggle: (open) => setBuyMenuOpen(open),
+      // The canvas freezes silently when the GPU backend cannot be rebuilt. Without a
+      // reload prompt the only symptom is a dead picture, which reads as a hard crash.
+      onDeviceLost: (recovered) => {
+        if (!recovered) {
+          window.alert(
+            'GPU aygiti kaybedildi ve geri yuklenemedi. Sayfayi yenilemeniz gerekiyor.\n\n' +
+              'The GPU device was lost and could not be recovered. Please reload the page.'
+          );
+        }
+      },
     });
     engineRef.current = engine;
 

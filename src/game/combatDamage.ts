@@ -355,7 +355,23 @@ export function updateProjectiles(ctx: CombatContext, dt: number): void {
     p.pos.addScaledVector(p.vel, dt);
     p.mesh.position.copy(p.pos);
 
-    if (p.pos.y <= 0 || ctx.collidesPoint(p.pos.x, p.pos.z, 0.1)) {
+    // The world test must be a *point* test at the bullet's own altitude. It used to call
+    // collidesPoint(x, z, 0.1) with the default y = 0, which evaluates a 0.5..1.6 m body
+    // slab at ground level: a bullet flying over a waist-high crate registered a hit, and
+    // one travelling at 5 m was tested against geometry five metres below it.
+    const hitWorld =
+      ctx.arena?.colliders.some(
+        (b) =>
+          !b.disabled &&
+          p.pos.x > b.minX &&
+          p.pos.x < b.maxX &&
+          p.pos.z > b.minZ &&
+          p.pos.z < b.maxZ &&
+          p.pos.y >= b.minY &&
+          p.pos.y <= b.maxY
+      ) ?? false;
+
+    if (p.pos.y <= 0 || hitWorld) {
       ctx.spawnParticles(p.pos.x, Math.max(0.1, p.pos.y), p.pos.z, 5, 0xd4c3a3, 4);
       p.active = false;
       p.mesh.visible = false;

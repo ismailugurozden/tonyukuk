@@ -278,3 +278,28 @@ export function propagateSquadAlert(
   }
   return alertedIds;
 }
+
+/**
+ * Distance-scaled hit chance for hostile fire.
+ *
+ * Inside `sweetSpot` metres the shooter keeps its full base accuracy. Beyond it the chance
+ * decays linearly and bottoms out at `MIN_RANGE_ACCURACY` at `maxRange`. The floor is not
+ * zero on purpose: a completely harmless long-range enemy reads as broken AI rather than as
+ * being at a disadvantage.
+ *
+ * Keeping this pure and separate from the director lets the falloff be unit-tested without
+ * stubbing the whole engine.
+ */
+export const MIN_RANGE_ACCURACY = 0.12;
+
+export function computeHitChance(
+  baseAccuracy: number,
+  distance: number,
+  maxRange: number,
+  sweetSpot = 12
+): number {
+  if (!Number.isFinite(distance) || distance <= sweetSpot) return baseAccuracy;
+  if (!Number.isFinite(maxRange) || maxRange <= sweetSpot) return MIN_RANGE_ACCURACY;
+  const t = Math.min(1, (distance - sweetSpot) / (maxRange - sweetSpot));
+  return Math.max(MIN_RANGE_ACCURACY, baseAccuracy * (1 - t) + MIN_RANGE_ACCURACY * t);
+}

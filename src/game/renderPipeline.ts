@@ -37,6 +37,7 @@ import {
   toVec4Node,
 } from './engineUtils';
 import type {
+  EngineCallbacks,
   GraphicsSettings,
 } from './engineTypes';
 import {
@@ -62,6 +63,7 @@ import {
 
 export interface RenderPipelineContext {
   camera: THREE.PerspectiveCamera;
+  callbacks: EngineCallbacks;
   container: HTMLElement;
   currentSkyConfig: ArenaSkyConfig | null;
   currentSunDir: THREE.Vector3;
@@ -162,7 +164,6 @@ export function handleDeviceLost(ctx: RenderPipelineContext, api: string, messag
     ctx.deviceLost = true;
     ctx.rendererReady = false;
     cancelAnimationFrame(ctx.frameId);
-    clearTimeout(ctx.frameId);
     ctx.deviceRecoveryAttempts++;
     console.warn(`[SentinelsEngine] GPU device lost via ${api}: ${message}`);
 
@@ -170,6 +171,8 @@ export function handleDeviceLost(ctx: RenderPipelineContext, api: string, messag
       console.error(
         '[SentinelsEngine] GPU device lost repeatedly; rendering parked. A page reload is required.'
       );
+      // Renderer is dead and the loop is stopped: tell the UI so it can ask for a reload.
+      ctx.callbacks.onDeviceLost?.(false);
       return;
     }
 
@@ -202,6 +205,10 @@ export async function recoverFromDeviceLoss(ctx: RenderPipelineContext, attempt:
       }
       ctx.rendererReady = true;
       ctx.deviceLost = false;
+      // A successful recovery must reset the budget. It used to keep counting for the
+      // lifetime of the page, so two unrelated GPU losses hours apart would park rendering
+      // permanently even though both recoveries had worked.
+      ctx.deviceRecoveryAttempts = 0;
       ctx.renderer.onDeviceLost = (info) => {
         handleDeviceLost(ctx, info.api, info.message);
       };
@@ -222,6 +229,7 @@ export async function recoverFromDeviceLoss(ctx: RenderPipelineContext, attempt:
       renderFrame(ctx);
       ctx.scheduleNextFrame();
       console.info(`[SentinelsEngine] GPU backend recovered (attempt ${attempt}).`);
+      ctx.callbacks.onDeviceLost?.(true);
     } catch (err) {
       console.error('[SentinelsEngine] GPU recovery attempt failed:', err);
       ctx.rendererReady = false;
@@ -234,6 +242,7 @@ export async function recoverFromDeviceLoss(ctx: RenderPipelineContext, attempt:
         }, 1500 * attempt);
       } else {
         console.error('[SentinelsEngine] GPU recovery exhausted. A page reload is required.');
+        ctx.callbacks.onDeviceLost?.(false);
       }
     }
   }

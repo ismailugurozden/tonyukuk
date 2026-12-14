@@ -139,4 +139,10 @@ export interface EngineCallbacks {
   onPhaseChange: (phase: GamePhase) => void;
   onMatchEnd: (stats: MatchStatsSnapshot) => void;
   onBuyMenuToggle: (open: boolean) => void;
+  /**
+   * Fired when the GPU backend needed rebuilding. `recovered: false` means every retry
+   * failed and rendering is parked — the page must be reloaded, which the player otherwise
+   * has no way of knowing (the canvas simply freezes).
+   */
+  onDeviceLost?: (recovered: boolean) => void;
 }

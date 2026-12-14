@@ -606,9 +606,13 @@ export function computeWeaponStats(
     stealth += att.stealthBonus;
   }
 
+  // The bolt-action magazine shrinks proportionally to its 5-round size. Round half away
+  // from zero: Math.round(-1.5) is -1 in JS, which turned an intended -2 round penalty
+  // into -1 and gave the AP magazine 4 rounds instead of 3.
+  const boraMagPenalty = Math.sign(magBonus) * Math.round(Math.abs(magBonus) * 0.3);
   const finalMagSize = Math.max(
     base.id === 'bora338' ? 3 : 5,
-    base.magSize + (base.id === 'bora338' ? Math.round(magBonus * 0.3) : magBonus)
+    base.magSize + (base.id === 'bora338' ? boraMagPenalty : magBonus)
   );
 
   const baseControl = Math.max(25, Math.min(92, 90 - base.recoilPattern[0].pitch * 1400));

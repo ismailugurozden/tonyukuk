@@ -256,11 +256,29 @@ export function setMode(ctx: MatchContext, mode: GameModeId): void {
     ctx.mode = mode;
     ctx.cameraMode = 'fpp';
     loadArenaForMode(ctx, mode);
+    // Changing the mode rebuilds the arena and wipes every dynamic object, but nothing
+    // repopulated the match afterwards: mid-game the result was an empty arena with no
+    // enemies and the old round state. Restart the session so the new mode is playable.
+    if (ctx.phase === 'playing') {
+      startRoundOrSession(ctx, true);
+    }
     ctx.pushHudSnapshot();
   }
 
 export function setOperator(ctx: MatchContext, operatorId: OperatorId): void {
+    if (ctx.operatorId === operatorId) return;
     ctx.operatorId = operatorId;
+    // Abilities are per-operator. Swapping mid-round used to leave the previous operator's
+    // shield or turret alive and the new ability on the old cooldown.
+    ctx.abilityState = 'ready';
+    ctx.abilityTimer = 0;
+    ctx.shieldHp = 0;
+    if (ctx.shieldMesh) ctx.shieldMesh.visible = false;
+    if (ctx.activeTurret) {
+      ctx.scene.remove(ctx.activeTurret.root);
+      ctx.disposeObject3D(ctx.activeTurret.root);
+      ctx.activeTurret = null;
+    }
     ctx.pushHudSnapshot();
   }
 
@@ -338,6 +356,14 @@ export function setBuyMenuOpen(ctx: MatchContext, open: boolean): void {
   }
 
 export function purchaseItem(ctx: MatchContext, itemId: string): boolean {
+    // Otuken is a round economy: shopping belongs to the buy phase only. The menu opens on
+    // B at any time, so without this gate a player could re-arm mid-round and dodge the
+    // credit sink the whole MR12 loop is built on.
+    if (ctx.mode === 'otuken_5v5' && ctx.roundPhase !== 'buy') {
+      ctx.audio.playAbility(300, 150); // descending denial cue
+      return false;
+    }
+
     const prices: Record<string, number> = {
       mpt76x: WEAPONS.mpt76x.cost,
       ak38: WEAPONS.ak38.cost,
