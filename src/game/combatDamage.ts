@@ -20,7 +20,14 @@ import { evaluateMultiKill } from './tacticalCompass';
 import { findBestCoverSpot } from './tacticalAi';
 import { triggerBodycamShotImpulse, type BodycamState } from './bodycam';
 import type { ActiveProjectile, ActiveTurret, EnemyActor } from './engineTypes';
-import type { GameModeId, KillFeedEntry, OperatorId, RoundEconomyState, WeaponId } from './types';
+import type {
+  GameModeId,
+  KillFeedEntry,
+  OperatorId,
+  RoundEconomyState,
+  RoundPhase,
+  WeaponId,
+} from './types';
 
 export interface CombatContext {
   arena: ArenaBuildResult | null;
@@ -33,6 +40,8 @@ export interface CombatContext {
   operatorId: OperatorId;
   abilityState: string;
   abilityTimer: number;
+  /** Round phase, so a death after the plant does not cancel the ticking core. */
+  roundPhase: RoundPhase;
   phase: string;
   pendingOutcome: boolean;
 
@@ -40,6 +49,8 @@ export interface CombatContext {
   px: number;
   py: number;
   pz: number;
+  /** Camera yaw, used to decide whether an impact is frontal for Tugrul's shield. */
+  yaw: number;
   hp: number;
   maxHp: number;
   armor: number;
@@ -233,13 +244,31 @@ export function applyDamageToPlayer(
   if (isExplosive && ctx.operatorId === 'tugrul') {
     dmg *= 0.8; // Passive: -20% explosive damage
   }
-  // Tugrul active ballistic shield absorbs incoming frontal fire!
+  // Tugrul active ballistic shield absorbs incoming frontal fire.
+  // The comment always said "frontal", but no angle test existed: the shield ate shots from
+  // behind and from explosions, making it strictly better than intended. The engine's yaw
+  // convention is forward = (-sin yaw, -cos yaw), so a frontal impact has a positive dot
+  // product with that vector; anything past 60 degrees off-centre bypasses the shield.
   if (ctx.operatorId === 'tugrul' && ctx.abilityState === 'active' && ctx.shieldHp > 0) {
-    const absorbed = Math.min(ctx.shieldHp, dmg);
-    ctx.shieldHp -= absorbed;
-    dmg -= absorbed;
-    if (ctx.shieldHp <= 0 && ctx.shieldMesh) {
-      ctx.shieldMesh.visible = false;
+    const isFrontal =
+      attackerX === undefined ||
+      attackerZ === undefined ||
+      (() => {
+        const toAttackerX = attackerX - ctx.px;
+        const toAttackerZ = attackerZ - ctx.pz;
+        const len = Math.hypot(toAttackerX, toAttackerZ);
+        if (len < 1e-4) return true; // Same spot: treat as frontal rather than NaN.
+        const fwdX = -Math.sin(ctx.yaw);
+        const fwdZ = -Math.cos(ctx.yaw);
+        return (toAttackerX / len) * fwdX + (toAttackerZ / len) * fwdZ > 0.5; // ~60 degrees
+      })();
+    if (isFrontal) {
+      const absorbed = Math.min(ctx.shieldHp, dmg);
+      ctx.shieldHp -= absorbed;
+      dmg -= absorbed;
+      if (ctx.shieldHp <= 0 && ctx.shieldMesh) {
+        ctx.shieldMesh.visible = false;
+      }
     }
   }
 
@@ -264,7 +293,13 @@ export function applyDamageToPlayer(
 
   if (ctx.hp <= 0) {
     if (ctx.mode === 'otuken_5v5') {
-      ctx.finishOtukenRound(false, false);
+      // A planted core keeps ticking after the attacker dies: the round is decided by the
+      // detonation, not by the body. Ending it immediately on death let defenders win by
+      // killing a player who had already planted, which is the opposite of how the objective
+      // works. The timer in modeRules resolves the round.
+      if (ctx.roundPhase !== 'planted') {
+        ctx.finishOtukenRound(false, false);
+      }
     } else if (ctx.mode === 'raid_6v6') {
       ctx.enemyScore++;
       if (ctx.enemyScore >= GAME_MODES.raid_6v6.targetScore) {

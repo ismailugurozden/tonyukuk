@@ -465,16 +465,28 @@ export function tryFireWeapon(ctx: WeaponsContext, isTriggerPull = true): void {
             ctx.spawnParticles(hit.point.x, hit.point.y, hit.point.z, isHead ? 14 : 7, isHead ? 0xf59e0b : 0x2dd4bf, 5.5);
             if (!weapon.isMelee) ctx.spawnTracer(_v2, hit.point, isHead ? 0xf59e0b : 0x2dd4bf);
           } else {
-            // > 35m realistic physical gravity projectile (base damage without double headshot scaling!)
+            // > 35m: the bullet becomes a real physical object with travel time and drop.
+            // It must be aimed at the point the raycast ALREADY confirmed, not along the raw
+            // camera axis: launched on the camera direction the round fell below its own
+            // verified target, so a shotgun could not land a 35m+ hit at all and every long
+            // shot silently missed. Lead the aim by the drop expected over the flight time.
             const baseProjDmg = computeProjectileBaseDamage(
               stats.damage,
               blockedByWall ? wallMat : undefined
             );
             if (baseProjDmg > 0) {
+              const projSpeed = stats.muzzleVelocity * 0.14;
+              const toHitX = hit.point.x - _v2.x;
+              const toHitY = hit.point.y - _v2.y;
+              const toHitZ = hit.point.z - _v2.z;
+              const horizDist = Math.hypot(toHitX, toHitZ);
+              const flightTime = horizDist / Math.max(1, projSpeed);
+              const dropComp = 0.5 * 9.81 * flightTime * flightTime;
+              _v3.set(toHitX, toHitY + dropComp, toHitZ).normalize();
               ctx.spawnProjectile(
                 _v2,
-                _dir,
-                stats.muzzleVelocity * 0.14,
+                _v3,
+                projSpeed,
                 baseProjDmg,
                 stats.headshotMult,
                 true

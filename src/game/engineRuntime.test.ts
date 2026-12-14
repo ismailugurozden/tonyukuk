@@ -18,7 +18,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { applyDamageToEnemy, respawnPlayerSafe, type CombatContext } from './combatDamage';
+import {
+  applyDamageToEnemy,
+  applyDamageToPlayer,
+  respawnPlayerSafe,
+  type CombatContext,
+} from './combatDamage';
 import {
   finishOtukenRound,
   purchaseItem,
@@ -710,4 +715,85 @@ test('Bolt-action magazine penalty rounds symmetrically and honours the floor', 
   // A 30-round rifle with the extended mag gains its full +10.
   const extended = computeWeaponStats('mpt76x', { ...bare, magazine: 'mag_extended' }).magSize;
   assert.equal(extended, 40);
+});
+
+test('Tugrul shield only absorbs frontal fire', () => {
+  // Engine convention: yaw 0 => forward (0, 0, -1). Player at origin facing -Z.
+  const frontal = makeShieldContext(0, 0, -10);
+  applyDamageToPlayer(frontal as unknown as CombatContext, 40, false, 0, -10);
+  assert.equal(frontal.shieldHp, 80, 'frontal damage must drain the shield pool');
+  assert.equal(frontal.hp, 100, 'no health lost while the shield absorbs');
+
+  // Same damage from behind must reach the body.
+  const behind = makeShieldContext(0, 0, 10);
+  applyDamageToPlayer(behind as unknown as CombatContext, 40, false, 0, 10);
+  assert.equal(behind.shieldHp, 120, 'shield must be untouched by rear fire');
+  assert.ok(behind.hp < 100, 'rear fire must damage the player');
+
+  // A flank at ~90 degrees also bypasses the 60-degree cone.
+  const flank = makeShieldContext(0, 0, -10);
+  applyDamageToPlayer(flank as unknown as CombatContext, 40, false, -10, 0);
+  assert.equal(flank.shieldHp, 120, 'flank fire must bypass the shield');
+});
+
+function makeShieldContext(px: number, pz: number, _unusedZ: number): Record<string, any> {
+  const base = makeEnemyDamageContext();
+  return {
+    ...base,
+    operatorId: 'tugrul',
+    abilityState: 'active',
+    abilityTimer: 5,
+    px,
+    pz,
+    yaw: 0,
+    hp: 100,
+    maxHp: 100,
+    armor: 0,
+    maxArmor: 100,
+    shieldHp: 120,
+    shieldMesh: { visible: true },
+    roundPhase: 'active',
+    phase: 'playing',
+    pendingOutcome: null,
+    cameraTrauma: 0,
+    suppression: 0,
+    dynamicChromaticKick: 0,
+    damageFlash: 0,
+    damageDirAlpha: 0,
+    hitstopTimer: 0,
+    lastDamageAttackerX: 0,
+    lastDamageAttackerZ: 0,
+    killFeed: [],
+    pushHudSnapshot: () => {},
+  };
+}
+
+test('A death after the plant does not cancel the ticking core', () => {
+  const planted = makeShieldContext(0, 0, 0);
+  planted.operatorId = 'borte';
+  planted.abilityState = 'ready';
+  planted.mode = 'otuken_5v5';
+  planted.roundPhase = 'planted';
+  planted.hp = 5;
+  let finishes = 0;
+  planted.finishOtukenRound = () => {
+    finishes++;
+  };
+  applyDamageToPlayer(planted as unknown as CombatContext, 200, false, 0, -10);
+  assert.equal(planted.hp <= 0, true, 'player must die');
+  assert.equal(finishes, 0, 'planted round must be decided by the detonation timer');
+
+  // Without a plant the death must still close the round immediately.
+  const unplanted = makeShieldContext(0, 0, 0);
+  unplanted.operatorId = 'borte';
+  unplanted.abilityState = 'ready';
+  unplanted.mode = 'otuken_5v5';
+  unplanted.roundPhase = 'active';
+  unplanted.hp = 5;
+  let finishes2 = 0;
+  unplanted.finishOtukenRound = () => {
+    finishes2++;
+  };
+  applyDamageToPlayer(unplanted as unknown as CombatContext, 200, false, 0, -10);
+  assert.equal(finishes2, 1, 'unplanted round must end on death');
 });
