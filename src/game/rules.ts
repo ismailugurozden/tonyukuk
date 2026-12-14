@@ -147,13 +147,55 @@ export function advanceHoldProgress(
 }
 
 /**
+ * In 5v5 Otuken Guard, sides alternate per round: odd rounds the player attacks (plants
+ * the Data Core), even rounds the hostiles attack and the player defends.
+ *
+ * Deriving the side from `roundNumber` instead of storing a separate flag keeps it in
+ * lockstep with the economy: `resolveRoundEconomy` is the single place that advances the
+ * round counter, so there is no way for the side to desync from the round it belongs to.
+ */
+export function isPlayerAttackingRound(roundNumber: number): boolean {
+  return roundNumber % 2 === 1;
+}
+
+/**
+ * Planting is an attacker-only action and only legal during the active phase.
+ *
+ * The round-phase gate matters: allowing it during 'buy' skipped the 8s buy timer, and
+ * allowing a defender to plant would hand the defending side the attacker's win condition.
+ */
+export function canPlayerPlantBomb(
+  isAttacking: boolean,
+  bombPlanted: boolean,
+  roundPhase: string
+): boolean {
+  return isAttacking && !bombPlanted && roundPhase === 'active';
+}
+
+/**
+ * Outcome when the `active` phase timer expires with no plant.
+ *
+ * Attackers must plant, so a clock run-out is a defender win. Before sides alternated the
+ * player was always the attacker, which made this a flat loss; now it depends on the side.
+ */
+export function resolveActiveTimeoutWinner(isAttacking: boolean): boolean {
+  return !isAttacking;
+}
+
+/**
+ * Whether hostiles should run the plant objective this frame: they attack only on their
+ * own rounds, and only while the round is live with no core already down.
+ */
+export function shouldEnemiesAttack(isAttacking: boolean, bombPlanted: boolean, roundPhase: string): boolean {
+  return !isAttacking && !bombPlanted && roundPhase === 'active';
+}
+
+/**
  * In 5v5 Otuken Guard, an attacker cannot defuse their own planted Data Core.
  *
- * NOTE: this branch is currently unreachable in play. Otuken is implemented with the player
- * always on the attacking side (only the player can plant), so `bombPlantedByPlayer` is
- * always true whenever a bomb exists, and the defuse kit / defuse hold are dead content.
- * Making them live needs enemy-side bomb planting (a feature, not a bug fix) — tracked in
- * the audit report rather than silently deleted, because the rule itself is correct.
+ * Live since Faz F: hostiles plant on their attacking rounds (`bombPlantedByPlayer`
+ * false), so the defuse kit and hold-to-defuse are reachable content rather than the
+ * unreachable branch this used to be.
  */
 export function canPlayerDefuseBomb(bombPlanted: boolean, plantedByPlayer: boolean): boolean {
   return bombPlanted && !plantedByPlayer;

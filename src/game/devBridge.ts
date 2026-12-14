@@ -39,9 +39,15 @@ declare global {
       snapshot(): FrameStats;
       /** Live scene, for view-independent geometry audits in dev. */
       readonly scene: Object3D | null;
+      /** Live match/objective state, for behavioural verification in dev. */
+      readonly probe: Record<string, unknown> | null;
     };
   }
 }
+
+/** Extra state the engine exposes in dev only (round flow, objective, hostile duty). */
+type DebugProbe = () => Record<string, unknown>;
+let probeFn: DebugProbe | null = null;
 
 const enabled = import.meta.env.DEV;
 
@@ -146,6 +152,9 @@ function ensureInstalled(): void {
     get scene() {
       return sceneRef;
     },
+    get probe() {
+      return probeFn ? probeFn() : null;
+    },
     snapshot,
   };
 }
@@ -154,6 +163,12 @@ function ensureInstalled(): void {
 export function beginFrameStats(renderer: RendererInfoView): void {
   if (!enabled) return;
   renderer.info.reset();
+}
+
+/** Registers the dev-only state probe. No-op in production. */
+export function registerDebugProbe(fn: DebugProbe): void {
+  if (!enabled) return;
+  probeFn = fn;
 }
 
 /** Publish the totals of the frame just encoded. No-op in production. */

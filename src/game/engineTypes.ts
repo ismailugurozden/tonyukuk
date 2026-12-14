@@ -47,8 +47,24 @@ export interface EnemyActor {
   koTimer: number; // 0.4s KO topple transition
   hitFlashTimer: number;
   stunTimer: number;
-  state: 'patrol' | 'investigate' | 'taking_cover' | 'in_cover' | 'telegraph' | 'firing' | 'flank';
+  state:
+    | 'patrol'
+    | 'investigate'
+    | 'taking_cover'
+    | 'in_cover'
+    | 'telegraph'
+    | 'firing'
+    | 'flank'
+    | 'planting';
   stateTimer: number;
+  /** 0..1 hold progress for the hostiles' Objective plant on their attacking rounds. */
+  plantProgress: number;
+  /**
+   * Set on exactly one hostile when the round starts with the hostiles attacking.
+   * A spawn-time flag rather than a per-frame "who is closest" race keeps the carrier
+   * stable, so the squad does not swap the objective between two runners mid-approach.
+   */
+  isObjectiveCarrier: boolean;
   burstRemaining: number;
   fireCooldown: number;
   patrolTargetX: number;

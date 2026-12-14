@@ -23,6 +23,7 @@ import {
 
 import {
   BOMB_FUSE_SEC,
+  isPlayerAttackingRound,
 } from './rules';
 import { createMaterialLibrary, type MaterialLibrary } from './textures';
 
@@ -113,6 +114,7 @@ import {
   type InputContext,
 } from './engineInput';
 import { updateEnemies, type EnemyDirectorContext } from './enemyDirector';
+import { registerDebugProbe } from './devBridge';
 import {
   damageHazardBarrel,
   detonateHazardBarrel,
@@ -186,6 +188,7 @@ import {
 } from './matchLifecycle';
 import {
   updateModeRulesAndInteractables,
+  spawnPlantedCore,
   updateTitleFlyover,
   type ModeRulesContext,
 } from './modeRules';
@@ -646,6 +649,7 @@ export class SentinelsEngine {
     // Bind events & ResizeObserver
     this.bindEvents();
     this.lastTimeMs = performance.now();
+    this.installDebugProbe();
 
     // Safely initialize WebGPU backend asynchronously (automatic fallback to WebGL2)
     void this.initRendererAsync(w, h);
@@ -657,6 +661,32 @@ export class SentinelsEngine {
 
   private async initRendererAsync(w: number, h: number): Promise<void> {
     return initRendererAsync(this.renderContext, w, h);
+  }
+
+  /**
+   * DEV-only state probe for behavioural verification (playwright/browser gates).
+   * Registered through devBridge, which drops the whole thing from production builds.
+   */
+  private installDebugProbe(): void {
+    registerDebugProbe(() => ({
+      mode: this.mode,
+      roundNumber: this.economy.roundNumber,
+      playerAttacking: isPlayerAttackingRound(this.economy.roundNumber),
+      roundPhase: this.roundPhase,
+      phaseTimer: Math.round(this.phaseTimer * 10) / 10,
+      bombPlanted: this.bombPlanted,
+      bombPlantedByPlayer: this.bombPlantedByPlayer,
+      bombTimer: Math.round(this.bombTimer * 10) / 10,
+      hostiles: this.enemies.map((e) => ({
+        archetype: e.archetype,
+        state: e.state,
+        carrier: e.isObjectiveCarrier,
+        plantProgress: Math.round(e.plantProgress * 100) / 100,
+        alive: e.alive,
+        x: Math.round(e.x),
+        z: Math.round(e.z),
+      })),
+    }));
   }
 
   /**
@@ -1054,6 +1084,20 @@ export class SentinelsEngine {
 
   private updateEnemies(dt: number): void {
     updateEnemies(this.enemyDirectorContext, dt);
+  }
+
+  /**
+   * Hostile-side objective completion (Faz F). Routed through the same `spawnPlantedCore`
+   * path the player's plant uses, so the fuse, banner, beep and core prop are identical
+   * no matter which side committed the plant.
+   */
+  private completeEnemyPlant(x: number, z: number): void {
+    spawnPlantedCore(this.modeContext, x, z, false);
+  }
+
+  /** True on odd rounds: the player attacks and may plant. See rules.ts. */
+  private get isPlayerAttackingRound(): boolean {
+    return isPlayerAttackingRound(this.economy.roundNumber);
   }
 
   /**

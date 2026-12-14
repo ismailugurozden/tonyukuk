@@ -16,7 +16,7 @@ import {
   propagateSquadAlert,
 } from './tacticalAi';
 import { computeNearMissFactor } from './combatFeedback';
-import { selectSafeSpawn } from './rules';
+import { selectSafeSpawn, shouldEnemiesAttack } from './rules';
 import type { ActiveSmoke, ActiveTurret, EnemyActor } from './engineTypes';
 import type { GameModeId, OperatorId } from './types';
 import { _dir, _v1, _v2 } from './engineScratch';
@@ -51,11 +51,23 @@ export interface EnemyDirectorContext {
   applyDamageToPlayer(dmg: number, headshot: boolean, srcX: number, srcZ: number): void;
   activeTurret: ActiveTurret | null;
   applyDamageToTurret(amount: number): void;
+
+  // Enemy-side objective planting (Faz F). Hostiles attack on even rounds; completion is
+  // owned by the engine so both sides share one bomb object, one fuse and one defuse rule.
+  roundPhase: string;
+  isPlayerAttackingRound: boolean;
+  completeEnemyPlant(x: number, z: number): void;
 }
 
 /** Perception/fire envelope per archetype: marksmen reach further than everyone else. */
 const MARKS_MARKSMAN_RANGE = 52;
 const MARKS_STANDARD_RANGE = 34;
+
+/**
+ * Hold time for a hostile to plant the Objective. Slightly longer than the player's
+ * BOMB_PLANT_SEC (3.5s) so a defender who arrives late still has a window to stop it.
+ */
+const ENEMY_PLANT_SEC = 4.2;
 
 /** Advances every hostile actor by one frame (movement, cover, perception, firing). */
 export function updateEnemies(ctx: EnemyDirectorContext, dt: number): void {
@@ -294,7 +306,18 @@ export function updateEnemies(ctx: EnemyDirectorContext, dt: number): void {
       }
     } else if (e.state === 'patrol' || e.state === 'flank') {
       e.telegraphLaser.visible = false;
-      if (hasLos && e.stateTimer <= 0 && activeAttackers < 3) {
+      // Objective duty outranks hunting for the designated carrier: on the hostiles'
+      // attacking rounds the squad must plant, otherwise every round on their side is an
+      // unwinnable timer loss. Only the carrier breaks off; the rest keep fighting so the
+      // objective run stays covered.
+      if (e.isObjectiveCarrier && shouldEnemiesAttack(
+        ctx.isPlayerAttackingRound,
+        ctx.bombPlanted,
+        ctx.roundPhase
+      )) {
+        e.state = 'planting';
+        e.plantProgress = 0;
+      } else if (hasLos && e.stateTimer <= 0 && activeAttackers < 3) {
         e.state = 'telegraph';
         e.stateTimer = e.archetype === 'marksman' ? 0.52 : 0.38;
         activeAttackers++;
@@ -333,6 +356,38 @@ export function updateEnemies(ctx: EnemyDirectorContext, dt: number): void {
         if (blocked) {
           e.patrolTargetX = (Math.random() - 0.5) * 32;
           e.patrolTargetZ = (Math.random() - 0.5) * 32;
+        }
+      }
+    } else if (e.state === 'planting') {
+      // Objective carrier: walks onto the site and holds to plant. It deliberately ignores
+      // LOS/telegraph so the attacking side can actually complete its objective instead of
+      // being pulled back into a firefight the moment it is spotted.
+      e.telegraphLaser.visible = false;
+      e.leftLeg.rotation.x = 0;
+      e.rightLeg.rotation.x = 0;
+      const site = ctx.arena.interactables.find(
+        (i) => i.type === 'site_a' || i.type === 'site_b'
+      );
+      if (!site || !shouldEnemiesAttack(ctx.isPlayerAttackingRound, ctx.bombPlanted, ctx.roundPhase)) {
+        // Sides flipped mid-round, the core is already down, or no objective exists:
+        // fall back to normal hunting instead of holding a dead state forever.
+        e.state = 'patrol';
+        e.stateTimer = 0.5;
+        e.plantProgress = 0;
+      } else {
+        const arrived = moveTowards(site.x, site.z, moveSpeed * 1.05);
+        if (arrived) {
+          e.yaw = Math.atan2(ctx.px - e.x, ctx.pz - e.z);
+          e.plantProgress = Math.min(1, e.plantProgress + dt / ENEMY_PLANT_SEC);
+          if (e.plantProgress >= 1) {
+            e.plantProgress = 0;
+            ctx.completeEnemyPlant(site.x, site.z);
+            e.state = 'patrol';
+            e.stateTimer = 0.8;
+          }
+        } else {
+          // Moving cancels the hold: a runner cannot plant while repositioning.
+          e.plantProgress = 0;
         }
       }
     } else if (e.state === 'telegraph') {

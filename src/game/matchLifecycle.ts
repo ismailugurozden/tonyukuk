@@ -19,6 +19,7 @@ import {
   BOMB_FUSE_SEC,
   GAME_MODES,
   canPlayerDefuseBomb,
+  isPlayerAttackingRound,
   resolveRoundEconomy,
 } from './rules';
 import {
@@ -848,6 +849,9 @@ export function spawnEnemies(ctx: MatchContext, count: number): void {
         state: 'patrol',
         // Opening grace so game survives first few seconds cleanly without instant spawn-death
         stateTimer: 2.2 + i * 0.55,
+        // Exactly one hostile carries the Objective on the hostiles' attacking rounds.
+        isObjectiveCarrier: !isPlayerAttackingRound(ctx.economy.roundNumber) && i === 0,
+        plantProgress: 0,
         burstRemaining: 0,
         fireCooldown: 0.4,
         patrolTargetX: x + (Math.random() - 0.5) * 14,
@@ -950,7 +954,12 @@ export function getInteractPromptKey(ctx: MatchContext): LocalizationKey | null 
     if (!inter) return null;
     if (inter.type === 'site_a' || inter.type === 'site_b') {
       if (ctx.mode !== 'otuken_5v5') return null;
-      if (!ctx.bombPlanted) return 'UI_HUD_PLANT_PROMPT';
+      if (!ctx.bombPlanted) {
+        // Only the attacking side plants; on defence the same pad reads as "hold this".
+        return isPlayerAttackingRound(ctx.economy.roundNumber)
+          ? 'UI_HUD_PLANT_PROMPT'
+          : 'UI_HUD_DEFEND_CORE';
+      }
       return canPlayerDefuseBomb(ctx.bombPlanted, ctx.bombPlantedByPlayer)
         ? 'UI_HUD_DEFUSE_PROMPT'
         : 'UI_HUD_DEFEND_CORE';

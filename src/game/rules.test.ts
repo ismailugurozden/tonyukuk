@@ -11,13 +11,17 @@ import { OPERATORS, OPERATOR_LIST } from './operators';
 import {
   advanceHoldProgress,
   canPlayerDefuseBomb,
+  canPlayerPlantBomb,
   computeProjectileBaseDamage,
   evaluateHybridBallistics,
   computeShotRecoil,
+  isPlayerAttackingRound,
+  resolveActiveTimeoutWinner,
   resolveRoundEconomy,
   getDefuseDuration,
   evaluateEmpRing,
   selectSafeSpawn,
+  shouldEnemiesAttack,
   getUnlockedScorestreak,
   MAX_CREDITS,
   MIN_CREDITS,
@@ -211,4 +215,30 @@ test('Bomb hold-to-plant/defuse rules prevent instant own-bomb defusal and doubl
   assert.equal(computeProjectileBaseDamage(34), 34);
   assert.equal(computeProjectileBaseDamage(34, 'wood'), Math.round(34 * 0.55));
   assert.equal(computeProjectileBaseDamage(34, 'stone'), 0);
+});
+
+test('Otuken sides alternate per round and gate plant, defuse and timeout outcomes', () => {
+  // Odd rounds the player attacks, even rounds the hostiles do.
+  assert.equal(isPlayerAttackingRound(1), true);
+  assert.equal(isPlayerAttackingRound(2), false);
+  assert.equal(isPlayerAttackingRound(3), true);
+
+  // Plant is attacker-only and only in the active phase.
+  assert.equal(canPlayerPlantBomb(true, false, 'active'), true);
+  assert.equal(canPlayerPlantBomb(false, false, 'active'), false, 'defender must not plant');
+  assert.equal(canPlayerPlantBomb(true, true, 'active'), false, 'already planted');
+  assert.equal(canPlayerPlantBomb(true, false, 'buy'), false, 'buy phase must not plant');
+
+  // Hostiles run the objective only on their own rounds, live, with no core down.
+  assert.equal(shouldEnemiesAttack(false, false, 'active'), true);
+  assert.equal(shouldEnemiesAttack(true, false, 'active'), false);
+  assert.equal(shouldEnemiesAttack(false, true, 'active'), false);
+  assert.equal(shouldEnemiesAttack(false, false, 'buy'), false);
+
+  // Attackers who run out of clock lose the round, so the winner flips with the side.
+  assert.equal(resolveActiveTimeoutWinner(true), false, 'player attacked -> player loses');
+  assert.equal(resolveActiveTimeoutWinner(false), true, 'player defended -> player wins');
+
+  // The enemy-planted core is exactly the case that makes the defuse kit real content.
+  assert.equal(canPlayerDefuseBomb(true, false), true);
 });

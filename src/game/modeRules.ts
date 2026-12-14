@@ -39,8 +39,11 @@ import {
   BOMB_PLANT_SEC,
   advanceHoldProgress,
   canPlayerDefuseBomb,
+  canPlayerPlantBomb,
   evaluateEmpRing,
   getDefuseDuration,
+  isPlayerAttackingRound,
+  resolveActiveTimeoutWinner,
 } from './rules';
 import {
   type MaterialLibrary,
@@ -175,8 +178,49 @@ export interface ModeRulesContext {
   triggerMatchEnd(victory: boolean): void;
 }
 
+/**
+ * Commits a planted Data Core: state flip, fuse start, audio cue and the visible core
+ * prop. Both sides funnel through here so "planted by the player" and "planted by a
+ * hostile" can never drift into two slightly different bomb behaviours.
+ */
+export function spawnPlantedCore(
+  ctx: ModeRulesContext,
+  x: number,
+  z: number,
+  byPlayer: boolean
+): void {
+  ctx.plantProgress = 0;
+  ctx.bombPlanted = true;
+  ctx.bombPlantedByPlayer = byPlayer;
+  ctx.bombX = x;
+  ctx.bombZ = z;
+  ctx.roundPhase = 'planted';
+  ctx.bombTimer = BOMB_FUSE_SEC;
+  ctx.audio.playBombBeep(true);
+  ctx.showBanner('UI_HUD_PHASE_PLANTED');
+
+  if (ctx.bombMesh) {
+    ctx.scene.remove(ctx.bombMesh);
+    ctx.disposeObject3D(ctx.bombMesh);
+  }
+  const coreGroup = new THREE.Group();
+  const casing = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.24, 0.34), ctx.mats.obsidianMetal);
+  casing.position.y = 0.14;
+  coreGroup.add(casing);
+  const beacon = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.08, 0.18), ctx.mats.bronzeEmissive);
+  beacon.position.y = 0.29;
+  coreGroup.add(beacon);
+  coreGroup.position.set(x, 0.08, z);
+  ctx.scene.add(coreGroup);
+  ctx.bombMesh = coreGroup;
+  ctx.pushHudSnapshot();
+}
+
 export function updateModeRulesAndInteractables(ctx: ModeRulesContext, dt: number): void {
     if (!ctx.arena) return;
+
+    // Sides alternate per round (see rules.ts): odd rounds the player attacks.
+    const playerAttacking = isPlayerAttackingRound(ctx.economy.roundNumber);
 
     // 1. Ötüken Muhafızı 5v5 Round State Machine & Bomb Timer
     if (ctx.mode === 'otuken_5v5') {
@@ -194,7 +238,9 @@ export function updateModeRulesAndInteractables(ctx: ModeRulesContext, dt: numbe
       } else if (ctx.roundPhase === 'active') {
         ctx.phaseTimer -= dt;
         if (ctx.phaseTimer <= 0) {
-          ctx.finishOtukenRound(false, false);
+          // Attackers must plant; a clock run-out therefore loses the round for them.
+          // With alternating sides that means the winner depends on this round's side.
+          ctx.finishOtukenRound(resolveActiveTimeoutWinner(playerAttacking), false);
         }
       } else if (ctx.roundPhase === 'planted') {
         ctx.bombTimer -= dt;
@@ -288,37 +334,17 @@ export function updateModeRulesAndInteractables(ctx: ModeRulesContext, dt: numbe
       inter !== null &&
       (inter.type === 'site_a' || inter.type === 'site_b');
 
-    // Planting is only legal once the buy phase has elapsed: allowing it during 'buy'
-    // skipped the 8s buy timer outright (plant flipped roundPhase to 'planted' instantly).
-    if (onBombSite && !ctx.bombPlanted && ctx.roundPhase === 'active') {
+    // Planting is an attacker-only action. Sides alternate per round, so the player may
+    // only plant on their attacking rounds; on the hostiles' rounds this branch is closed
+    // and `canPlayerPlantBomb` guards it (see rules.ts).
+    if (
+      onBombSite &&
+      canPlayerPlantBomb(playerAttacking, ctx.bombPlanted, ctx.roundPhase)
+    ) {
       ctx.plantProgress = advanceHoldProgress(ctx.plantProgress, dt, BOMB_PLANT_SEC, holdingE);
       if (ctx.plantProgress >= 1) {
         ctx.plantProgress = 0;
-        ctx.bombPlanted = true;
-        ctx.bombPlantedByPlayer = true;
-        ctx.bombX = inter.x;
-        ctx.bombZ = inter.z;
-        ctx.roundPhase = 'planted';
-        ctx.bombTimer = BOMB_FUSE_SEC;
-        ctx.audio.playBombBeep(true);
-        ctx.showBanner('UI_HUD_PHASE_PLANTED');
-
-        // Place visible glowing Data Core unit on the site pad
-        if (ctx.bombMesh) {
-          ctx.scene.remove(ctx.bombMesh);
-          ctx.disposeObject3D(ctx.bombMesh);
-        }
-        const coreGroup = new THREE.Group();
-        const casing = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.24, 0.34), ctx.mats.obsidianMetal);
-        casing.position.y = 0.14;
-        coreGroup.add(casing);
-        const beacon = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.08, 0.18), ctx.mats.bronzeEmissive);
-        beacon.position.y = 0.29;
-        coreGroup.add(beacon);
-        coreGroup.position.set(inter.x, 0.08, inter.z);
-        ctx.scene.add(coreGroup);
-        ctx.bombMesh = coreGroup;
-        ctx.pushHudSnapshot();
+        spawnPlantedCore(ctx, inter.x, inter.z, true);
       }
     } else if (onBombSite && canPlayerDefuseBomb(ctx.bombPlanted, ctx.bombPlantedByPlayer)) {
       const defuseSec = getDefuseDuration(ctx.economy.hasDefuseKit);
