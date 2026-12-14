@@ -143,6 +143,15 @@ export interface WeaponsContext {
   enemies: EnemyActor[];
   fireCooldown: number;
   fireModeByWeapon: Partial<Record<WeaponId, FireMode>>;
+  /**
+   * Per-weapon heat and spray position, persisted across slot switches.
+   *
+   * These were single global fields that switchSlot reset to zero, so tapping a second
+   * weapon and back instantly cleared barrel heat and the recoil climb — a free accuracy
+   * reset mid-spray. The live fields still drive the current gun; this map is the store
+   * each weapon returns to.
+   */
+  weaponSprayState: Partial<Record<WeaponId, { barrelHeat: number; shotIndex: number }>>;
   grounded: boolean;
   inspectTimer: number;
   isCrouching: boolean;
@@ -220,13 +229,25 @@ export function rebuildViewmodel(ctx: WeaponsContext): void {
 
 export function switchSlot(ctx: WeaponsContext, slot: 1 | 2 | 3): void {
     if (ctx.activeSlot === slot) return;
+
+    // Stash the gun we are leaving so its heat and recoil climb survive the swap. Resetting
+    // them here made slot-tapping a free accuracy reset in the middle of a spray.
+    const outgoing = getActiveWeaponId(ctx);
+    ctx.weaponSprayState[outgoing] = {
+      barrelHeat: ctx.barrelHeat,
+      shotIndex: ctx.shotIndexInSpray,
+    };
+
     ctx.activeSlot = slot;
     ctx.reloading = false;
-    ctx.shotIndexInSpray = 0;
     ctx.inspectTimer = 0;
     ctx.burstRemaining = 0;
-    ctx.barrelHeat = 0;
     ctx.boltBlowback = 0;
+
+    const incoming = getActiveWeaponId(ctx);
+    const stashed = ctx.weaponSprayState[incoming];
+    ctx.barrelHeat = stashed?.barrelHeat ?? 0;
+    ctx.shotIndexInSpray = stashed?.shotIndex ?? 0;
     rebuildViewmodel(ctx);
     ctx.audio.playReload();
     ctx.pushHudSnapshot();

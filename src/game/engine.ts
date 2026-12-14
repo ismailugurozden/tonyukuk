@@ -380,6 +380,9 @@ export class SentinelsEngine {
   private damageDirAlpha = 0;
   private heartbeatTimer = 0;
   private fireModeByWeapon: Partial<Record<WeaponId, FireMode>> = {};
+  /** Per-weapon heat/spray so a slot swap cannot reset a spray mid-fight. */
+  private weaponSprayState: Partial<Record<WeaponId, { barrelHeat: number; shotIndex: number }>> =
+    {};
   private burstRemaining = 0;
   private barrelHeat = 0;
   private boltBlowback = 0;
@@ -970,6 +973,28 @@ export class SentinelsEngine {
 
   private applyDamageToTurret(amount: number): void {
     applyDamageToTurret(this.turretContext, amount);
+  }
+
+  /**
+   * Segment test used by the deployed turret so it cannot fire through walls.
+   * Cheap by design: a single ray against the arena's shootable meshes, the same set the
+   * player's own shots collide with.
+   */
+  private hasLineOfSight(
+    fromX: number,
+    fromZ: number,
+    toX: number,
+    toZ: number,
+    distance: number
+  ): boolean {
+    if (!this.arena || distance <= 0) return true;
+    _v1.set(fromX, 0.9, fromZ);
+    _v2.set(toX, 1.15, toZ);
+    _v3.copy(_v2).sub(_v1).normalize();
+    this.raycaster.set(_v1, _v3);
+    this.raycaster.far = distance;
+    const hits = this.raycaster.intersectObjects(this.arena.shootableMeshes, false);
+    return hits.length === 0 || hits[0].distance >= distance - 0.4;
   }
 
   private respawnPlayerSafe(): void {

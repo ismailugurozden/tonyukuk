@@ -60,6 +60,8 @@ export interface TurretContext {
 
   applyDamageToEnemy(     enemy: EnemyActor,     dmg: number,     headshot: boolean,     weaponId: WeaponId   ): void;
   disposeObject3D(root: THREE.Object3D): void;
+  /** True when nothing solid blocks the segment; the turret must not shoot through walls. */
+  hasLineOfSight(fromX: number, fromZ: number, toX: number, toZ: number, distance: number): boolean;
   spawnParticles(
     x: number,
     y: number,
@@ -112,16 +114,17 @@ export function updateTurret(ctx: TurretContext, dt: number): void {
       return;
     }
 
-    // Find nearest living enemy within 26m
+    // Find nearest living enemy within 26m that the turret can actually see. Without the
+    // line-of-sight check it shot through walls, which made it a wallhack turret.
     let nearest: EnemyActor | null = null;
     let bestD = 26;
     for (const e of ctx.enemies) {
       if (!e.alive) continue;
       const d = Math.hypot(e.x - ctx.activeTurret.x, e.z - ctx.activeTurret.z);
-      if (d < bestD) {
-        bestD = d;
-        nearest = e;
-      }
+      if (d >= bestD) continue;
+      if (!ctx.hasLineOfSight(ctx.activeTurret.x, ctx.activeTurret.z, e.x, e.z, d)) continue;
+      bestD = d;
+      nearest = e;
     }
 
     if (nearest) {

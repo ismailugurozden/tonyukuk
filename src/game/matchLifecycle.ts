@@ -284,6 +284,9 @@ export function setOperator(ctx: MatchContext, operatorId: OperatorId): void {
 
 export function setPrimaryWeapon(ctx: MatchContext, weaponId: WeaponId): void {
     ctx.primaryWeaponId = weaponId;
+    // Refill from freshly derived stats. Reading through the cache here gave a returning
+    // weapon its stale magazine size if the loadout had changed since it was last equipped.
+    ctx.cachedWeaponStats.delete(weaponId);
     const stats = ctx.getWeaponStats(weaponId);
     ctx.ammoByWeapon[weaponId] = {
       mag: stats.magSize,

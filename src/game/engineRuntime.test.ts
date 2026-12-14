@@ -40,6 +40,7 @@ import { applyDamageToTurret, updateTurret, type TurretContext } from './turretR
 import { resolveRoundEconomy } from './rules';
 import type { RoundPhase, WeaponLoadout } from './types';
 import { computeWeaponStats } from './weapons';
+import { switchSlot, type WeaponsContext } from './weaponsRuntime';
 
 /** Minimal stand-in for THREE.Vector3/Group used by the paths under test. */
 const stubObject3D = () => ({ visible: true, rotation: { x: 0, y: 0, z: 0 } });
@@ -329,6 +330,7 @@ function makeTurretContext(removed: unknown[], disposed: unknown[]): Record<stri
     yaw: 0,
     applyDamageToEnemy: () => {},
     disposeObject3D: (obj: unknown) => disposed.push(obj),
+    hasLineOfSight: () => true,
     spawnParticles: () => {},
     spawnTracer: () => {},
   };
@@ -796,4 +798,86 @@ test('A death after the plant does not cancel the ticking core', () => {
   };
   applyDamageToPlayer(unplanted as unknown as CombatContext, 200, false, 0, -10);
   assert.equal(finishes2, 1, 'unplanted round must end on death');
+});
+
+test('Slot switching preserves each gun barrel heat and spray position', () => {
+  const ctx = makeWeaponsContext();
+
+  // Heat the primary up mid-spray.
+  ctx.barrelHeat = 0.6;
+  ctx.shotIndexInSpray = 7;
+
+  switchSlot(ctx as unknown as WeaponsContext, 2);
+  assert.equal(ctx.barrelHeat, 0, 'the pistol starts cold');
+  assert.equal(ctx.shotIndexInSpray, 0, 'the pistol starts a fresh spray');
+
+  // Tapping back must restore the primary state instead of laundering the heat away.
+  switchSlot(ctx as unknown as WeaponsContext, 1);
+  assert.equal(ctx.barrelHeat, 0.6, 'primary heat must survive the round trip');
+  assert.equal(ctx.shotIndexInSpray, 7, 'primary spray position must survive');
+});
+
+function makeWeaponsContext(): Record<string, any> {
+  return {
+    abilityState: 'ready',
+    abilityTimer: 0,
+    activeSlot: 1,
+    ammoByWeapon: {},
+    arena: null,
+    audio: makeAudioStub(),
+    barrelHeat: 0,
+    bodycam: {},
+    boltBlowback: 0,
+    breathHold: { stamina: 1, holding: false, exhausted: false },
+    burstRemaining: 0,
+    cachedWeaponStats: new Map(),
+    camera: {},
+    cameraTrauma: 0,
+    dynamicChromaticKick: 0,
+    enemies: [],
+    fireCooldown: 0,
+    fireModeByWeapon: {},
+    weaponSprayState: {},
+    grounded: true,
+    inspectTimer: 0,
+    isCrouching: false,
+    kursadReloadBuffTimer: 0,
+    laserOn: false,
+    mouseAdsHeld: false,
+    operatorId: 'borte',
+    primaryWeaponId: 'mpt76x',
+    pushHudSnapshot: () => {},
+    rebuildViewmodel: () => {},
+    shotIndexInSpray: 0,
+    sprayResetTimer: 0,
+    // rebuildViewmodel builds real THREE objects; give it a material library stand-in and
+    // empty loadouts so the module-level call succeeds without touching the GPU.
+    mats: { sharedMaterials: new Set(), windTimeUniform: { value: 0 } },
+    loadouts: { mpt76x: {}, sarsilmaz9x: {}, kama: {} },
+    viewmodelObj: null,
+    weaponMount: { add: () => {}, remove: () => {} },
+    disposeObject3D: () => {},
+  };
+}
+
+
+test('Turret refuses to fire on enemies hidden behind cover', () => {
+  const visible = makeTurretContext([], []);
+  visible.enemies = [
+    { id: 'e1', alive: true, x: 6, y: 0, z: 0 },
+    { id: 'e2', alive: true, x: -6, y: 0, z: 0 },
+  ];
+  const visibleHits: string[] = [];
+  visible.applyDamageToEnemy = (enemy: { id: string }) => visibleHits.push(enemy.id);
+  visible.hasLineOfSight = (_fx: number, _fz: number, tx: number) => tx > 0; // only +X visible
+  updateTurret(visible as unknown as TurretContext, 0.4);
+  assert.deepEqual(visibleHits, ['e1'], 'only the enemy in line of sight may be shot');
+
+  const blocked = makeTurretContext([], []);
+  blocked.enemies = [{ id: 'e1', alive: true, x: 6, y: 0, z: 0 }];
+  const blockedHits: string[] = [];
+  blocked.applyDamageToEnemy = (enemy: { id: string }) => blockedHits.push(enemy.id);
+  blocked.hasLineOfSight = () => false;
+  updateTurret(blocked as unknown as TurretContext, 0.4);
+  assert.deepEqual(blockedHits, [], 'a wall must stop the turret entirely');
 });
