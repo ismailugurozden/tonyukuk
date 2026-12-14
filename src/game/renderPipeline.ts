@@ -60,6 +60,7 @@ import {
   disposeObject3D,
   type EngineTeardownContext,
 } from './engineTeardown';
+import { beginFrameStats, endFrameStats } from './devBridge';
 
 export interface RenderPipelineContext {
   camera: THREE.PerspectiveCamera;
@@ -358,6 +359,8 @@ export function rebuildDynamicSkyEnvironment(ctx: RenderPipelineContext, sc: Are
 
 export function renderFrame(ctx: RenderPipelineContext): void {
     if (!ctx.rendererReady || ctx.disposed || ctx.deviceLost) return;
+    // DEV-only: reset per-frame counters (our manual rAF loop never triggers info.autoReset).
+    beginFrameStats(ctx.renderer);
     if (
       !ctx.isSoftwareGl &&
       ctx.renderPipeline &&
@@ -367,6 +370,8 @@ export function renderFrame(ctx: RenderPipelineContext): void {
     } else {
       ctx.renderer.render(ctx.scene, ctx.camera);
     }
+    // DEV-only: publish draw calls/triangles for the frame just encoded.
+    endFrameStats(ctx.renderer, performance.now());
   }
 
 export function afterDraw(ctx: RenderPipelineContext, cb: () => void): void {
