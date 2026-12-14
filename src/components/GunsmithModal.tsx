@@ -102,6 +102,9 @@ export const GunsmithModal: React.FC<GunsmithModalProps> = ({
   return (
     <div
       data-modal="true"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Gunsmith"
       className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4"
     >
       <div className="tactical-cut w-full max-w-[940px] max-h-[90vh] overflow-y-auto bg-[#0c1219] border border-[#2dd4bf]/40 p-6 space-y-5">

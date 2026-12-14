@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { t, type LocaleCode } from '../localization/locales';
 import { WEAPONS } from '../game/weapons';
 import { OPERATORS } from '../game/operators';
@@ -38,6 +38,21 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
 }) => {
   const radarCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const op = OPERATORS[operatorId];
+
+  // The compass strip projects 110 ticks every render. Snapshot identity changes on every
+  // HUD push (~10 Hz idle, ~20 Hz during sustained fire), so this ran constantly. It only
+  // depends on heading and the ping bearing.
+  const compass = useMemo(() => {
+    const heading = computeCompassHeadingDeg(hud.playerYaw);
+    return {
+      heading,
+      ticks: computeCompassTicks(heading, locale, 110),
+      pingOffset:
+        hud.pingBearingDeg !== null
+          ? Math.max(-1, Math.min(1, signedAngleDiffDeg(heading, hud.pingBearingDeg) / 55))
+          : null,
+    };
+  }, [hud.playerYaw, hud.pingBearingDeg, locale]);
   const weapon = WEAPONS[hud.weaponId];
   const modeMeta = GAME_MODES[mode];
 
@@ -510,12 +525,7 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
 
         {/* Military Bearing Compass Strip (000°-359° + Live Ping Azimuth Pip) */}
         {(() => {
-          const heading = computeCompassHeadingDeg(hud.playerYaw);
-          const ticks = computeCompassTicks(heading, locale, 110);
-          const pingOffset =
-            hud.pingBearingDeg !== null
-              ? Math.max(-1, Math.min(1, signedAngleDiffDeg(heading, hud.pingBearingDeg) / 55))
-              : null;
+          const { heading, ticks, pingOffset } = compass;
           return (
             <div
               className="w-[300px] h-6 bg-[#0a0f16]/86 border border-white/12 flex items-stretch"
@@ -591,7 +601,7 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
         <div className="flex items-center gap-1.5 pointer-events-auto">
           <button
             type="button"
-            tabIndex={-1}
+            tabIndex={0}
             onClick={(e) => {
               e.currentTarget.blur();
               onToggleLocale();
@@ -603,7 +613,7 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
           </button>
           <button
             type="button"
-            tabIndex={-1}
+            tabIndex={0}
             onClick={(e) => {
               e.currentTarget.blur();
               onOpenGunsmith();
@@ -618,7 +628,7 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
           </button>
           <button
             type="button"
-            tabIndex={-1}
+            tabIndex={0}
             onClick={(e) => {
               e.currentTarget.blur();
               onToggleMute();
@@ -638,7 +648,7 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
           </button>
           <button
             type="button"
-            tabIndex={-1}
+            tabIndex={0}
             onClick={(e) => {
               e.currentTarget.blur();
               onTogglePause();
@@ -783,7 +793,7 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
           {mode === 'otuken_5v5' && (
             <button
               type="button"
-              tabIndex={-1}
+              tabIndex={0}
               onClick={(e) => {
                 e.currentTarget.blur();
                 onOpenBuyMenu();

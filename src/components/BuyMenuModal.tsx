@@ -37,6 +37,9 @@ export const BuyMenuModal: React.FC<BuyMenuModalProps> = ({
   return (
     <div
       data-modal="true"
+      role="dialog"
+      aria-modal="true"
+      aria-label={t(locale, 'UI_MODAL_BUY_TITLE')}
       className="fixed inset-0 z-30 flex items-center justify-center bg-black/70 p-4"
     >
       <div className="tactical-cut w-full max-w-[740px] bg-[#0c1219] border border-[#f59e0b]/50 p-6 space-y-5">

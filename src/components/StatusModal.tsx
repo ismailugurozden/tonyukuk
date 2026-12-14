@@ -45,6 +45,8 @@ export const StatusModal: React.FC<StatusModalProps> = ({
   return (
     <div
       data-modal="true"
+      role="dialog"
+      aria-modal="true"
       className="fixed inset-0 z-30 flex items-center justify-center bg-black/75 p-4"
     >
       <div className="tactical-cut w-full max-w-[460px] bg-[#0c1219] border border-white/20 p-6 space-y-4">
