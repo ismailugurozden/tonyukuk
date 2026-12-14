@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { LocalizationKey } from '../localization/locales';
 import type { MapId, SurfaceMaterial, WallbangMaterial } from './types';
 import type { MaterialLibrary } from './textures';
@@ -581,6 +582,10 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
 
   /**
    * Realistic Military Sandbag Emplacement Wall.
+   *
+   * Static cover that shares one material, so the whole wall is baked into a single
+   * merged geometry: 5 walls x 4 rows x ~4-5 columns used to cost ~88 draw calls per
+   * arena and now costs one per wall. Collider bounds are unchanged.
    */
   const addSandbagWall = (x: number, z: number, width: number, rotY = 0) => {
     const wall = new THREE.Group();
@@ -590,18 +595,44 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
     const bagGeo = new THREE.CapsuleGeometry(0.18, 0.42, 5, 10);
     bagGeo.rotateZ(Math.PI / 2);
 
+    const bagMatrices: THREE.Matrix4[] = [];
+    const dummy = new THREE.Object3D();
     for (let row = 0; row < 4; row++) {
       const offset = (row % 2) * 0.25;
       for (let c = 0; c < cols; c++) {
         const bx = -width / 2 + 0.36 + c * 0.7 + offset * 0.5;
         if (Math.abs(bx) > width / 2 + 0.15) continue;
+        dummy.position.set(bx, 0.16 + row * 0.28, row % 2 === 0 ? 0.03 : -0.03);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 0.78, 1.15);
+        dummy.updateMatrix();
+        bagMatrices.push(dummy.matrix.clone());
+      }
+    }
+
+    const parts = bagMatrices.map((m) => {
+      const g = bagGeo.clone();
+      g.applyMatrix4(m);
+      return g;
+    });
+    const wallGeo = mergeGeometries(parts, false);
+    parts.forEach((g) => g.dispose());
+
+    if (wallGeo) {
+      bagGeo.dispose();
+      const wallMesh = new THREE.Mesh(wallGeo, mats.sandbagCloth);
+      wallMesh.castShadow = true;
+      wallMesh.receiveShadow = true;
+      wall.add(wallMesh);
+    } else {
+      // Defensive: identical indexed capsules always merge, but never drop visual cover.
+      bagMatrices.forEach((m) => {
         const bag = new THREE.Mesh(bagGeo, mats.sandbagCloth);
-        bag.position.set(bx, 0.16 + row * 0.28, row % 2 === 0 ? 0.03 : -0.03);
-        bag.scale.set(1, 0.78, 1.15);
+        bag.applyMatrix4(m);
         bag.castShadow = true;
         bag.receiveShadow = true;
         wall.add(bag);
-      }
+      });
     }
     group.add(wall);
 
