@@ -35,7 +35,11 @@ export interface FrameStats {
 declare global {
   interface Window {
     /** DEV-only telemetry bridge; undefined in production builds. */
-    __sentinels?: FrameStats & { snapshot(): FrameStats };
+    __sentinels?: FrameStats & {
+      snapshot(): FrameStats;
+      /** Live scene, for view-independent geometry audits in dev. */
+      readonly scene: Object3D | null;
+    };
   }
 }
 
@@ -138,6 +142,9 @@ function ensureInstalled(): void {
     },
     get visibleMeshes() {
       return visibleMeshes;
+    },
+    get scene() {
+      return sceneRef;
     },
     snapshot,
   };

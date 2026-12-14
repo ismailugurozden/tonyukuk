@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   abs,
   cameraPosition,
@@ -60,6 +61,53 @@ export interface EmpRingHandle {
  * and wind-reactive tactical scarf tail.
  * Tags head & body hit meshes with userData.hitPart for authentic 2.2x headshot detection.
  */
+/**
+ * Batches the operator model's static root-level meshes per material.
+ *
+ * Only three things on the model actually move or need individual identity:
+ * `headMesh`/`bodyMesh` (the only raycast targets — see operatorAbilities/weaponsRuntime),
+ * the two leg roots (rotated by the walk cycle) and `visor` (its emissive is animated by
+ * hit flash / thermal). The weapon rides `weaponPivot`, so nothing under it is eligible.
+ * Everything else parented to the root is cosmetic and rigid, so it is merged into one
+ * mesh per material: ~21 root meshes collapse to ~9 draw calls without touching geometry.
+ *
+ * Meshes are bucketed by material rather than merged into a single geometry on purpose —
+ * one geometry with material groups still costs one draw call per group, so batching by
+ * material is the only shape that actually reduces draws.
+ */
+function batchStaticParts(root: THREE.Group, keep: ReadonlySet<THREE.Object3D>): void {
+  const buckets = new Map<THREE.Material, THREE.Mesh[]>();
+
+  for (const child of [...root.children]) {
+    const mesh = child as THREE.Mesh;
+    if (!mesh.isMesh || keep.has(mesh)) continue;
+    const material = mesh.material as THREE.Material;
+    const list = buckets.get(material);
+    if (list) list.push(mesh);
+    else buckets.set(material, [mesh]);
+  }
+
+  for (const [material, meshes] of buckets) {
+    // A lone mesh in its material bucket has nothing to batch against.
+    if (meshes.length < 2) continue;
+
+    const geos = meshes.map((mesh) => {
+      mesh.updateMatrix();
+      return mesh.geometry.clone().applyMatrix4(mesh.matrix);
+    });
+    const merged = mergeGeometries(geos, false);
+    geos.forEach((g) => g.dispose());
+    // Defensive: on any attribute mismatch keep the original parts rather than
+    // silently deleting visual equipment from the enemy silhouette.
+    if (!merged) continue;
+
+    for (const mesh of meshes) root.remove(mesh);
+    const batched = new THREE.Mesh(merged, material);
+    batched.castShadow = meshes.some((mesh) => mesh.castShadow);
+    root.add(batched);
+  }
+}
+
 export function buildOperatorModel(
   archetype: EnemyArchetype,
   entityId: string,
@@ -360,6 +408,10 @@ export function buildOperatorModel(
 
   root.add(weaponPivot);
   root.scale.setScalar(scale);
+
+  // Collapse the rigid cosmetic parts into one mesh per material (see batchStaticParts).
+  // Raycast targets, walk-cycle legs and the animated visor stay as individual meshes.
+  batchStaticParts(root, new Set<THREE.Object3D>([head, torso, leftLeg, rightLeg, visor, weaponPivot]));
 
   return {
     root,
