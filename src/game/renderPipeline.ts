@@ -371,7 +371,7 @@ export function renderFrame(ctx: RenderPipelineContext): void {
       ctx.renderer.render(ctx.scene, ctx.camera);
     }
     // DEV-only: publish draw calls/triangles for the frame just encoded.
-    endFrameStats(ctx.renderer, performance.now());
+    endFrameStats(ctx.renderer, performance.now(), ctx.scene, ctx.camera);
   }
 
 export function afterDraw(ctx: RenderPipelineContext, cb: () => void): void {
