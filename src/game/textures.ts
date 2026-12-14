@@ -58,12 +58,21 @@ export interface MaterialLibrary {
   disposeAll: () => void;
 }
 
+// Real photographic PBR sources are imported so Vite fingerprints them and emits them
+// under `assets/` with the correct base path. Root-relative "/src/assets/..." URLs used
+// to depend on a custom copy plugin that shipped them unhashed and therefore uncacheable.
+import citadelStoneUrl from '../assets/images/tex_citadel_stone_1796981922349.jpg';
+import courtyardFlagstoneUrl from '../assets/images/tex_courtyard_flagstone_1796981923365.jpg';
+import steppeTundraUrl from '../assets/images/tex_steppe_tundra_1796981922922.jpg';
+import industrialSteelUrl from '../assets/images/tex_industrial_steel_1796981924575.jpg';
+import tacticalWoodUrl from '../assets/images/tex_tactical_wood_1796981926291.jpg';
+
 const PHOTO_URLS = {
-  citadelStone: '/src/assets/images/tex_citadel_stone_1796981922349.jpg',
-  courtyardFlagstone: '/src/assets/images/tex_courtyard_flagstone_1796981923365.jpg',
-  steppeTundra: '/src/assets/images/tex_steppe_tundra_1796981922922.jpg',
-  industrialSteel: '/src/assets/images/tex_industrial_steel_1796981924575.jpg',
-  tacticalWood: '/src/assets/images/tex_tactical_wood_1796981926291.jpg',
+  citadelStone: citadelStoneUrl,
+  courtyardFlagstone: courtyardFlagstoneUrl,
+  steppeTundra: steppeTundraUrl,
+  industrialSteel: industrialSteelUrl,
+  tacticalWood: tacticalWoodUrl,
 } as const;
 
 function makeCanvasTexture(
