@@ -19,7 +19,13 @@ import {
 
 import {
   type ArenaBuildResult,
+  type ArenaSkyConfig,
 } from './maps';
+import {
+  computeSunGlareTarget,
+  stepSunResponseState,
+  type SunResponseState,
+} from './sunResponse';
 import { TacticalAudio } from './audio';
 
 import {
@@ -44,6 +50,7 @@ import type {
   GamePhase,
   RoundPhase,
 } from './types';
+import type { GraphicsSettings } from './engineTypes';
 
 import type {
   EnemyActor,
@@ -155,6 +162,13 @@ export interface EngineLoopContext {
   bannerKey: LocalizationKey | null;
   bannerTimer: number;
   blastPointLight: any;
+  camera?: THREE.PerspectiveCamera;
+  currentSkyConfig?: ArenaSkyConfig | null;
+  currentSunDir?: THREE.Vector3;
+  graphicsSettings?: GraphicsSettings;
+  ppSunGlareMix?: ReturnType<typeof uniform>;
+  renderer?: THREE.WebGPURenderer;
+  sunResponseState?: SunResponseState;
   bombPlanted?: boolean;
   bombTimer?: number;
   cameraTrauma: number;
@@ -235,6 +249,31 @@ export interface EngineLoopContext {
   updateWeaponsAndAbility(dt: number): void;
 }
 
+const _sunCamFwd = new THREE.Vector3();
+
+function updateSmartSunResponse(ctx: EngineLoopContext, dt: number): void {
+  const sc = ctx.currentSkyConfig;
+  if (!sc || !ctx.camera || !ctx.currentSunDir || !ctx.sunResponseState) return;
+  ctx.camera.getWorldDirection(_sunCamFwd);
+  const target = computeSunGlareTarget({
+    useSky: sc.useSky,
+    cameraPos: ctx.camera.position,
+    cameraForward: _sunCamFwd,
+    sunDir: ctx.currentSunDir,
+    colliders: ctx.arena?.colliders,
+    isAds: ctx.phase === 'playing' && ctx.mouseAdsHeld,
+    isTitleFlyover: ctx.phase === 'title',
+    quality: ctx.graphicsSettings?.quality ?? 'ultra',
+  });
+  const next = stepSunResponseState(ctx.sunResponseState, target, dt);
+  ctx.sunResponseState.glare = next.glare;
+  ctx.sunResponseState.exposureScale = next.exposureScale;
+  ctx.sunResponseState.occluded = next.occluded;
+  if (ctx.ppSunGlareMix) {
+    ctx.ppSunGlareMix.value = next.glare;
+  }
+}
+
 export function update(ctx: EngineLoopContext, rawDt: number): void {
     const dt = Math.min(rawDt, 0.05); // Clamp frame delta time <= 50ms
 
@@ -267,6 +306,7 @@ export function update(ctx: EngineLoopContext, rawDt: number): void {
       ctx.ppDesaturation.value = 0;
       ctx.ppGrainStrength.value = ctx.ppBaseGrain;
       ctx.updateTitleFlyover(dt);
+      updateSmartSunResponse(ctx, dt);
       return;
     }
 
@@ -355,6 +395,7 @@ export function update(ctx: EngineLoopContext, rawDt: number): void {
     ctx.ppDesaturation.value = shock.desaturation;
     ctx.ppGrainStrength.value = shock.grainStrength;
     ctx.audio.setSuppressionMuffle(computeSuppressionCutoffHz(ctx.suppression));
+    updateSmartSunResponse(ctx, dt);
     ctx.timeSinceLastKill += dt;
     if (ctx.multiKillTimer > 0) {
       ctx.multiKillTimer -= dt;

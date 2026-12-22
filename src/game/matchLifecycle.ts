@@ -252,7 +252,9 @@ export interface MatchContext {
   ppChromaticStrength: ReturnType<typeof uniform>;
   ppDesaturation: ReturnType<typeof uniform>;
   ppGrainStrength: ReturnType<typeof uniform>;
+  ppSunGlareMix?: ReturnType<typeof uniform>;
   ppVignetteStrength: ReturnType<typeof uniform>;
+  sunResponseState?: { glare: number; exposureScale: number; occluded: boolean };
   primaryWeaponId: WeaponId;
   projectiles: ActiveProjectile[];
   px: number;
@@ -435,6 +437,9 @@ export function setGraphicsSettings(ctx: MatchContext, partial: Partial<Graphics
     ctx.renderer.setPixelRatio(effectiveDpr);
     ctx.renderer.shadowMap.enabled = !ctx.isSoftwareGl && quality !== 'balanced';
     ctx.ppBloomMix.value = quality === 'ultra' ? 1.0 : 0.0;
+    if (quality !== 'ultra' && ctx.ppSunGlareMix) {
+      ctx.ppSunGlareMix.value = 0.0;
+    }
     ctx.ppAoStrength.value = quality === 'ultra' ? 0.82 : quality === 'high' ? 0.5 : 0.0;
     // Store the quality baseline; engineLoop adds the gameplay kick on top of it.
     // Writing the uniform directly here was pointless because the loop overwrote it
@@ -839,6 +844,14 @@ export function loadArenaForMode(ctx: MatchContext, mode: GameModeId): void {
     ctx.bounceLight.intensity = sc.useSky ? 0.55 : 0.25;
     ctx.bounceLight.position.set(-sunDir.x * 40, 8, -sunDir.z * 40);
     ctx.renderer.toneMappingExposure = sc.exposure;
+    if (ctx.sunResponseState) {
+      ctx.sunResponseState.glare = 0;
+      ctx.sunResponseState.exposureScale = 1.0;
+      ctx.sunResponseState.occluded = !sc.useSky;
+    }
+    if (ctx.ppSunGlareMix) {
+      ctx.ppSunGlareMix.value = 0;
+    }
 
     // Bake real-time dynamic Sky + Ground Hemisphere PMREM Global Illumination
     if (ctx.rendererReady) {

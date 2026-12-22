@@ -85,6 +85,7 @@ export interface RenderPipelineContext {
   ppDesaturation: UniformNode<'float'>;
   ppGrainStrength: UniformNode<'float'>;
   ppGrainTime: UniformNode<'float'>;
+  ppSunGlareMix: UniformNode<'float'>;
   ppVignetteStrength: UniformNode<'float'>;
   renderPipeline: THREE.RenderPipeline | null;
   renderer: THREE.WebGPURenderer;
@@ -306,14 +307,18 @@ export function initPostProcessing(ctx: RenderPipelineContext): void {
     const aoFactor = mix(float(1.0), aoPass.getTextureNode().r, ctx.ppAoStrength);
     const occludedColor = vec4(scenePassColor.rgb.mul(aoFactor), scenePassColor.a);
 
-    // Cinematic HDR Bloom — fed by AO-occluded color so highlights never bleed through crevices.
-    const bloomPass = bloom(occludedColor, 0.28, 0.48, 0.85);
+    // Silky HDR Bloom — threshold 0.92 preserves warm specular glint on stone/weapons without milky wash.
+    const bloomPass = bloom(occludedColor, 0.22, 0.44, 0.92);
 
-    // Subtle 35mm IMAX Horizontal Anamorphic Streak Flare (5-tap wide HDR thresholded stretch on sapphire-turquoise axis)
+    // Soft-clamped 35mm IMAX Horizontal Anamorphic Streak Flare (prevents high-radiance sun disc blowout)
     const hdrExtract = (offsetX: number) => {
-      const c = scenePassColor.sample(clamp(screenUV.add(vec2(offsetX, 0.0)), 0.0, 1.0)).rgb;
+      const c = clamp(
+        scenePassColor.sample(clamp(screenUV.add(vec2(offsetX, 0.0)), 0.0, 1.0)).rgb,
+        0.0,
+        1.8
+      );
       const peak = dot(c, vec3(0.2126, 0.7152, 0.0722));
-      const mask = clamp(peak.sub(0.88), 0.0, 3.0);
+      const mask = clamp(peak.sub(1.05), 0.0, 0.75);
       return c.mul(mask);
     };
     const streakCenter = hdrExtract(0.0).mul(0.28);
@@ -322,21 +327,22 @@ export function initPostProcessing(ctx: RenderPipelineContext): void {
     const streakL2 = hdrExtract(-0.11).mul(0.14);
     const streakR2 = hdrExtract(0.11).mul(0.14);
     const anamorphicRaw = streakCenter.add(streakL1).add(streakR1).add(streakL2).add(streakR2);
-    const anamorphicStreak = anamorphicRaw.mul(vec3(0.42, 0.78, 1.0)).mul(ctx.ppBloomMix).mul(0.16);
+    const anamorphicStreak = anamorphicRaw.mul(vec3(0.65, 0.85, 1.0)).mul(ctx.ppSunGlareMix).mul(0.07);
 
-    // Optical Lens Flare Ghosting (restrained cinema ghosts reacting to sun & bright energy cores)
-    const flarePass = lensflare(scenePassColor, {
-      ghostTint: vec3(0.82, 0.92, 1.05),
-      threshold: float(0.88),
+    // Restrained Optical Lens Flare Ghosting fed from clamped HDR so sun disc never explodes into white blobs
+    const clampedFlareInput = vec4(clamp(scenePassColor.rgb, 0.0, 2.0), scenePassColor.a);
+    const flarePass = lensflare(clampedFlareInput, {
+      ghostTint: vec3(0.92, 0.94, 1.0),
+      threshold: float(1.18),
       ghostSamples: float(4),
-      ghostSpacing: float(0.24),
-      ghostAttenuationFactor: float(26),
+      ghostSpacing: float(0.22),
+      ghostAttenuationFactor: float(32),
       downSampleRatio: 4,
     });
     const withBloom = occludedColor
       .add(bloomPass.mul(ctx.ppBloomMix))
       .add(vec4(anamorphicStreak, float(0.0)))
-      .add(flarePass.getTextureNode().mul(ctx.ppBloomMix).mul(0.14));
+      .add(flarePass.getTextureNode().mul(ctx.ppSunGlareMix).mul(0.06));
 
     // Optical lens Chromatic Aberration (subtle edge fringe).
     const aberrated = toVec4Node(

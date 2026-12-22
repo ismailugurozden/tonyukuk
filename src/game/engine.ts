@@ -62,6 +62,10 @@ import {
   type ActivePingState,
 } from './tacticalPing';
 import {
+  createSunResponseState,
+  type SunResponseState,
+} from './sunResponse';
+import {
   activateReflexFocus,
   computeFinisherCameraCurve,
   createFlowState,
@@ -320,6 +324,8 @@ export class SentinelsEngine {
   private renderPipeline: THREE.RenderPipeline | null = null;
   private ppAoStrength = uniform(0.82);
   private ppBloomMix = uniform(1.0);
+  private ppSunGlareMix = uniform(0.0);
+  private sunResponseState: SunResponseState = createSunResponseState();
   private ppChromaticStrength = uniform(0.048);
   private ppDesaturation = uniform(0);
   private ppVignetteStrength = uniform(0.58);
