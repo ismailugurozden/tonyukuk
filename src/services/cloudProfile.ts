@@ -3,9 +3,11 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
   getDoc,
   getDocs,
   limit,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -234,13 +236,33 @@ export async function syncCloudProfileAndLeaderboard(params: {
 
 export async function fetchGlobalLeaderboard(maxEntries = 20): Promise<LeaderboardEntryRecord[]> {
   const path = 'leaderboard';
+  const boundedLimit = Math.min(50, Math.max(10, maxEntries));
   try {
-    const q = query(
-      collection(db, path),
-      where('isPublic', '==', true),
-      limit(Math.min(50, Math.max(10, maxEntries)))
-    );
-    const snap = await getDocs(q);
+    let snap;
+    try {
+      const orderedQuery = query(
+        collection(db, path),
+        where('isPublic', '==', true),
+        orderBy('rankedPoints', 'desc'),
+        orderBy(documentId(), 'asc'),
+        limit(boundedLimit)
+      );
+      snap = await getDocs(orderedQuery);
+    } catch (orderErr) {
+      const code =
+        typeof orderErr === 'object' && orderErr !== null && 'code' in orderErr
+          ? String((orderErr as { code?: unknown }).code ?? '')
+          : '';
+      if (code !== 'failed-precondition') {
+        throw orderErr;
+      }
+      const fallbackQuery = query(
+        collection(db, path),
+        where('isPublic', '==', true),
+        limit(100)
+      );
+      snap = await getDocs(fallbackQuery);
+    }
     const rows: LeaderboardEntryRecord[] = [];
     snap.forEach((docSnap) => {
       const d = docSnap.data();

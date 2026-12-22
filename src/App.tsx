@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import type { LocaleCode } from './localization/locales';
 import { DEFAULT_LOADOUTS, PRIMARY_WEAPON_IDS } from './game/weapons';
 import { OPERATORS } from './game/operators';
@@ -33,14 +33,29 @@ import type {
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { TitleOverlay } from './components/TitleOverlay';
 import { TacticalHud } from './components/TacticalHud';
-import { GunsmithModal } from './components/GunsmithModal';
-import { BuyMenuModal } from './components/BuyMenuModal';
-import { StatusModal } from './components/StatusModal';
-import { PublicLobbyModal } from './components/PublicLobbyModal';
-import { LeaderboardModal } from './components/LeaderboardModal';
-import { MobilePlanModal } from './components/MobilePlanModal';
-import { MobileTouchHud } from './components/MobileTouchHud';
 import { OfflineIndicator } from './components/OfflineIndicator';
+
+const GunsmithModal = lazy(() =>
+  import('./components/GunsmithModal').then((m) => ({ default: m.GunsmithModal }))
+);
+const BuyMenuModal = lazy(() =>
+  import('./components/BuyMenuModal').then((m) => ({ default: m.BuyMenuModal }))
+);
+const StatusModal = lazy(() =>
+  import('./components/StatusModal').then((m) => ({ default: m.StatusModal }))
+);
+const PublicLobbyModal = lazy(() =>
+  import('./components/PublicLobbyModal').then((m) => ({ default: m.PublicLobbyModal }))
+);
+const LeaderboardModal = lazy(() =>
+  import('./components/LeaderboardModal').then((m) => ({ default: m.LeaderboardModal }))
+);
+const MobilePlanModal = lazy(() =>
+  import('./components/MobilePlanModal').then((m) => ({ default: m.MobilePlanModal }))
+);
+const MobileTouchHud = lazy(() =>
+  import('./components/MobileTouchHud').then((m) => ({ default: m.MobileTouchHud }))
+);
 import {
   loadMobileControlPrefs,
   saveMobileControlPrefs,
@@ -1139,130 +1154,146 @@ export default function App() {
         !gamepadConnected &&
         !buyMenuOpen &&
         !gunsmithOpen && (
-          <MobileTouchHud
-            locale={locale}
-            mode={mode}
-            hud={hud}
-            prefs={mobileControlPrefs}
-            onUpdatePrefs={handleUpdateMobileControlPrefs}
-            onMove={handleTouchMove}
-            onLookDelta={handleTouchLookDelta}
-            onGyroDelta={handleGyroDelta}
-            onFireChange={handleTouchFireChange}
-            onAdsChange={handleTouchAdsChange}
-            onAction={handleTouchAction}
-            onOpenBuyMenu={handleOpenBuyMenu}
-          />
+          <Suspense fallback={null}>
+            <MobileTouchHud
+              locale={locale}
+              mode={mode}
+              hud={hud}
+              prefs={mobileControlPrefs}
+              onUpdatePrefs={handleUpdateMobileControlPrefs}
+              onMove={handleTouchMove}
+              onLookDelta={handleTouchLookDelta}
+              onGyroDelta={handleGyroDelta}
+              onFireChange={handleTouchFireChange}
+              onAdsChange={handleTouchAdsChange}
+              onAction={handleTouchAction}
+              onOpenBuyMenu={handleOpenBuyMenu}
+            />
+          </Suspense>
         )}
 
       {/* 5v5 Tactical Buy Menu Modal (List & Mobile Radial Buy Wheel) */}
       {phase === 'playing' && buyMenuOpen && (
-        <BuyMenuModal
-          locale={locale}
-          mode={mode}
-          roundPhase={hud.roundPhase}
-          credits={hud.credits}
-          activePrimary={mode === 'otuken_5v5' ? matchPrimaryWeapon : primaryWeapon}
-          armorTier={hud.armorTier}
-          armor={hud.armor}
-          hasDefuseKit={hud.hasDefuseKit}
-          smokes={hud.smokes}
-          flashes={hud.flashes}
-          defaultViewMode={
-            mobileControlPrefs.touchHudEnabled ? 'radial' : mobileControlPrefs.buyMenuMode
-          }
-          hapticsEnabled={mobileControlPrefs.hapticsEnabled}
-          onChangeViewMode={(nextMode) =>
-            handleUpdateMobileControlPrefs({ buyMenuMode: nextMode })
-          }
-          onBuy={handlePurchase}
-          onClose={handleCloseBuyMenu}
-        />
+        <Suspense fallback={null}>
+          <BuyMenuModal
+            locale={locale}
+            mode={mode}
+            roundPhase={hud.roundPhase}
+            credits={hud.credits}
+            activePrimary={mode === 'otuken_5v5' ? matchPrimaryWeapon : primaryWeapon}
+            armorTier={hud.armorTier}
+            armor={hud.armor}
+            hasDefuseKit={hud.hasDefuseKit}
+            smokes={hud.smokes}
+            flashes={hud.flashes}
+            defaultViewMode={
+              mobileControlPrefs.touchHudEnabled ? 'radial' : mobileControlPrefs.buyMenuMode
+            }
+            hapticsEnabled={mobileControlPrefs.hapticsEnabled}
+            onChangeViewMode={(nextMode) =>
+              handleUpdateMobileControlPrefs({ buyMenuMode: nextMode })
+            }
+            onBuy={handlePurchase}
+            onClose={handleCloseBuyMenu}
+          />
+        </Suspense>
       )}
 
       {/* Pause / Victory / Defeat Modal */}
-      <StatusModal
-        phase={phase}
-        locale={locale}
-        stats={matchStats}
-        graphicsSettings={graphicsSettings}
-        onUpdateGraphics={handleUpdateGraphics}
-        combatSettings={combatSettings}
-        onUpdateCombatSettings={handleUpdateCombatSettings}
-        careerProfile={careerProfile}
-        lastMatchXp={lastMatchXp}
-        onResume={handleResume}
-        onRestart={handleDeploy}
-        onOpenGunsmith={() => {
-          gunsmithAutoPausedRef.current = false;
-          setGunsmithOpen(true);
-        }}
-        onReturnTitle={handleReturnTitle}
-      />
+      {(phase === 'paused' || phase === 'gameover') && (
+        <Suspense fallback={null}>
+          <StatusModal
+            phase={phase}
+            locale={locale}
+            stats={matchStats}
+            graphicsSettings={graphicsSettings}
+            onUpdateGraphics={handleUpdateGraphics}
+            combatSettings={combatSettings}
+            onUpdateCombatSettings={handleUpdateCombatSettings}
+            careerProfile={careerProfile}
+            lastMatchXp={lastMatchXp}
+            onResume={handleResume}
+            onRestart={handleDeploy}
+            onOpenGunsmith={() => {
+              gunsmithAutoPausedRef.current = false;
+              setGunsmithOpen(true);
+            }}
+            onReturnTitle={handleReturnTitle}
+          />
+        </Suspense>
+      )}
 
       {/* 5-Slot Gunsmith Workbench Modal */}
       {gunsmithOpen && (
-        <GunsmithModal
-          locale={locale}
-          weaponId={phase !== 'title' && mode === 'otuken_5v5' ? matchPrimaryWeapon : primaryWeapon}
-          loadouts={loadouts}
-          weaponSkins={weaponSkins}
-          lockWeaponSwitch={phase !== 'title' && mode === 'otuken_5v5'}
-          onSelectWeapon={handleSelectWeapon}
-          onUpdateLoadout={handleUpdateLoadout}
-          onSelectSkin={handleSelectSkin}
-          onClose={() => {
-            setGunsmithOpen(false);
-            if (gunsmithAutoPausedRef.current && phaseRef.current === 'paused') {
-              gunsmithAutoPausedRef.current = false;
-              engineRef.current?.resumeGame();
-            }
-          }}
-        />
+        <Suspense fallback={null}>
+          <GunsmithModal
+            locale={locale}
+            weaponId={phase !== 'title' && mode === 'otuken_5v5' ? matchPrimaryWeapon : primaryWeapon}
+            loadouts={loadouts}
+            weaponSkins={weaponSkins}
+            lockWeaponSwitch={phase !== 'title' && mode === 'otuken_5v5'}
+            onSelectWeapon={handleSelectWeapon}
+            onUpdateLoadout={handleUpdateLoadout}
+            onSelectSkin={handleSelectSkin}
+            onClose={() => {
+              setGunsmithOpen(false);
+              if (gunsmithAutoPausedRef.current && phaseRef.current === 'paused') {
+                gunsmithAutoPausedRef.current = false;
+                engineRef.current?.resumeGame();
+              }
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Public Online Quick-Match & Lobby Modal */}
       {lobbyModalOpen && (
-        <PublicLobbyModal
-          locale={locale}
-          selectedMode={mode}
-          callsign={callsign}
-          onChangeCallsign={(next) => setCallsign(next.slice(0, 24))}
-          connected={mpConnected}
-          rttMs={mpRttMs}
-          clientId={mpClientId}
-          activeLobby={activeLobby}
-          onQuickMatch={handleQuickMatch}
-          onJoinLobby={handleJoinPublicLobby}
-          onLeaveLobby={() => mpClientRef.current?.leaveLobby()}
-          onToggleReady={(ready) => mpClientRef.current?.setReady(ready)}
-          onDeployOnline={handleDeployOnline}
-          onSendChat={(text) => mpClientRef.current?.sendChat(text)}
-          onClose={() => setLobbyModalOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <PublicLobbyModal
+            locale={locale}
+            selectedMode={mode}
+            callsign={callsign}
+            onChangeCallsign={(next) => setCallsign(next.slice(0, 24))}
+            connected={mpConnected}
+            rttMs={mpRttMs}
+            clientId={mpClientId}
+            activeLobby={activeLobby}
+            onQuickMatch={handleQuickMatch}
+            onJoinLobby={handleJoinPublicLobby}
+            onLeaveLobby={() => mpClientRef.current?.leaveLobby()}
+            onToggleReady={(ready) => mpClientRef.current?.setReady(ready)}
+            onDeployOnline={handleDeployOnline}
+            onSendChat={(text) => mpClientRef.current?.sendChat(text)}
+            onClose={() => setLobbyModalOpen(false)}
+          />
+        </Suspense>
       )}
 
       {/* Ranked League & Global Leaderboard Modal */}
       {leaderboardOpen && (
-        <LeaderboardModal
-          locale={locale}
-          careerProfile={careerProfile}
-          callsign={sanitizeCallsign(callsign, 'FEDAI-01')}
-          cloudUser={cloudUser}
-          authBusy={authBusy}
-          onSignInCloud={() => void handleSignInCloud()}
-          onSignOutCloud={() => void handleSignOutCloud()}
-          onDeleteCloudAccount={handleDeleteCloudAccount}
-          onClose={() => setLeaderboardOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <LeaderboardModal
+            locale={locale}
+            careerProfile={careerProfile}
+            callsign={sanitizeCallsign(callsign, 'FEDAI-01')}
+            cloudUser={cloudUser}
+            authBusy={authBusy}
+            onSignInCloud={() => void handleSignInCloud()}
+            onSignOutCloud={() => void handleSignOutCloud()}
+            onDeleteCloudAccount={handleDeleteCloudAccount}
+            onClose={() => setLeaderboardOpen(false)}
+          />
+        </Suspense>
       )}
 
       {/* Mobile App Engineering Plan (7 Android + 7 iOS Agents) Modal */}
       {mobilePlanOpen && (
-        <MobilePlanModal
-          locale={locale}
-          onClose={() => setMobilePlanOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <MobilePlanModal
+            locale={locale}
+            onClose={() => setMobilePlanOpen(false)}
+          />
+        </Suspense>
       )}
 
       {/* In-App GPU Device Loss Recovery Overlay (iFrame-safe, zero window.alert) */}

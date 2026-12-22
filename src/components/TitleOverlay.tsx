@@ -285,14 +285,14 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 );
               })}
             </div>
-            <div className="bg-[#080e15]/78 border-l-2 border-[#2dd4bf]/70 border-y border-r border-y-white/[0.08] border-r-white/[0.08] px-3 py-1.5 text-xs space-y-0.5">
-              <div className="text-[#e2e8f0]">
-                <span className="font-mono text-[#2dd4bf] font-semibold mr-1.5">[X]</span>
-                {t(locale, activeOp.activeKey)}
+            <div className="bg-[#080e15]/78 border-l-2 border-[#2dd4bf]/70 border-y border-r border-y-white/[0.08] border-r-white/[0.08] px-3 py-2 text-xs space-y-1">
+              <div className="flex items-baseline gap-2.5 text-[#e2e8f0]">
+                <span className="w-6 shrink-0 font-mono text-[#2dd4bf] font-semibold">[X]</span>
+                <span>{t(locale, activeOp.activeKey)}</span>
               </div>
-              <div className="text-[#94a3b8]">
-                <span className="font-mono text-[#f59e0b] font-semibold mr-1.5">P</span>
-                {t(locale, activeOp.passiveKey)}
+              <div className="flex items-baseline gap-2.5 text-[#94a3b8]">
+                <span className="w-6 shrink-0 font-mono text-[#f59e0b] font-semibold text-center">P</span>
+                <span>{t(locale, activeOp.passiveKey)}</span>
               </div>
             </div>
           </div>
