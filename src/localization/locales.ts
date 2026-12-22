@@ -69,6 +69,7 @@ export type LocalizationKey =
   | 'UI_MODAL_VICTORY_TITLE'
   | 'UI_MODAL_DEFEAT_TITLE'
   | 'UI_MODAL_BUY_TITLE'
+  | 'UI_BUY_PHASE_CLOSED'
   | 'UI_STAT_ELIMS'
   | 'UI_STAT_HEADSHOTS'
   | 'UI_STAT_ACCURACY'
@@ -184,7 +185,103 @@ export type LocalizationKey =
   | 'UI_GFX_SCALE'
   | 'UI_GFX_VOLUMETRICS'
   | 'UI_GFX_ON'
-  | 'UI_GFX_OFF';
+  | 'UI_GFX_OFF'
+  | 'UI_SETTINGS_COMBAT'
+  | 'UI_SETTINGS_SENS'
+  | 'UI_SETTINGS_FOV'
+  | 'UI_SETTINGS_CROSSHAIR'
+  | 'UI_SETTINGS_MUSIC'
+  | 'UI_CROSSHAIR_CROSS'
+  | 'UI_CROSSHAIR_DOT'
+  | 'UI_CROSSHAIR_CHEVRON'
+  | 'UI_HUD_ADRENALINE'
+  | 'UI_HUD_GRENADE_DANGER'
+  | 'UI_CAREER_RANK'
+  | 'UI_CAREER_XP_GAINED'
+  | 'UI_CAREER_NEW_BEST'
+  | 'UI_BOT_DIFFICULTY'
+  | 'UI_DIFF_RECRUIT'
+  | 'UI_DIFF_VETERAN'
+  | 'UI_DIFF_ELITE'
+  | 'UI_ALLIES_LABEL'
+  | 'UI_HUD_SQUAD'
+  | 'UI_GUNSMITH_FINISHES'
+  | 'UI_SKIN_OTUKEN_STEEL'
+  | 'UI_SKIN_OTUKEN_STEEL_SUB'
+  | 'UI_SKIN_KULTIGIN_GOLD'
+  | 'UI_SKIN_KULTIGIN_GOLD_SUB'
+  | 'UI_SKIN_TURQUOISE_TAMGA'
+  | 'UI_SKIN_TURQUOISE_TAMGA_SUB'
+  | 'UI_SKIN_BOZKURT_OBSIDIAN'
+  | 'UI_SKIN_BOZKURT_OBSIDIAN_SUB'
+  | 'UI_PREVIEW_AUTOSPIN'
+  | 'UI_PREVIEW_RESET'
+  | 'UI_PREVIEW_DRAG_HINT'
+  | 'UI_CTA_QUICKMATCH'
+  | 'UI_CTA_MOBILE_PLAN'
+  | 'UI_CLOUD_ACCOUNT'
+  | 'UI_CLOUD_SYNCED'
+  | 'UI_CLOUD_SIGNIN_CTA'
+  | 'UI_CLOUD_SIGNOUT'
+  | 'UI_MP_TITLE'
+  | 'UI_MP_SUBTITLE'
+  | 'UI_MP_ONLINE_COUNT'
+  | 'UI_MP_CONNECTING'
+  | 'UI_MP_CALLSIGN'
+  | 'UI_MP_QUICKMATCH_BTN'
+  | 'UI_MP_PUBLIC_LOBBIES'
+  | 'UI_MP_REFRESH'
+  | 'UI_MP_NO_LOBBIES'
+  | 'UI_MP_STATUS_LIVE'
+  | 'UI_MP_STATUS_OPEN'
+  | 'UI_MP_JOINED'
+  | 'UI_MP_JOIN_BTN'
+  | 'UI_MP_EMPTY_ROOM_TITLE'
+  | 'UI_MP_EMPTY_ROOM_DESC'
+  | 'UI_MP_PLAYERS'
+  | 'UI_MP_BOT_BACKFILL_NOTE'
+  | 'UI_MP_LEAVE_BTN'
+  | 'UI_MP_TEAM_FEDAI'
+  | 'UI_MP_TEAM_HOSTILE'
+  | 'UI_MP_AWAITING_OPPONENTS'
+  | 'UI_MP_CHAT_PLACEHOLDER'
+  | 'UI_MP_CHAT_INPUT'
+  | 'UI_MP_CHAT_SEND'
+  | 'UI_MP_READY_ON'
+  | 'UI_MP_READY_OFF'
+  | 'UI_MP_DEPLOY_LIVE'
+  | 'UI_LB_TITLE'
+  | 'UI_LB_SUBTITLE'
+  | 'UI_LB_LEAGUE'
+  | 'UI_LB_WINS'
+  | 'UI_LB_LOADING'
+  | 'UI_LB_EMPTY'
+  | 'UI_LB_LOAD_ERROR'
+  | 'MEDAL_FINISHER_KILL'
+  | 'MEDAL_SHIELD_BREAKER'
+  | 'MEDAL_ZIPLINE_KILL'
+  | 'MEDAL_CLUTCH_KILL'
+  | 'MEDAL_AIRBORNE_KILL'
+  | 'MEDAL_SLIDE_KILL'
+  | 'MEDAL_LONGSHOT_KILL'
+  | 'UI_HUD_FLOW_MOMENTUM'
+  | 'UI_HUD_FOCUS_READY'
+  | 'UI_HUD_FOCUS_ACTIVE'
+  | 'UI_HUD_FINISHER_PROMPT'
+  | 'UI_HUD_FINAL_KILL_SLOWMO'
+  | 'RADIO_SPEAKER_HQ'
+  | 'RADIO_SPEAKER_SQUAD'
+  | 'RADIO_CONTACT'
+  | 'RADIO_FLANK_ALERT'
+  | 'RADIO_HEAVY_SHIELD'
+  | 'RADIO_SHIELD_BROKEN'
+  | 'RADIO_FINISHER'
+  | 'RADIO_STYLE_KILL'
+  | 'RADIO_FOCUS_READY'
+  | 'RADIO_FOCUS_ACTIVE'
+  | 'RADIO_LOW_HP_CLUTCH'
+  | 'RADIO_GRENADE_WARNING'
+  | 'RADIO_FINAL_KILL';
 
 export const LOCALIZATION_TABLE: Record<LocaleCode, Record<LocalizationKey, string>> = {
   'tr-TR': {
@@ -203,7 +300,7 @@ export const LOCALIZATION_TABLE: Record<LocaleCode, Record<LocalizationKey, stri
     UI_CTA_OWNED: 'Mevcut',
     UI_CTA_CLOSE: 'Kapat',
     UI_LANG_LABEL: 'TR',
-    UI_CONTROL_HINTS: 'WASD Hareket · Shift Sessiz · C Kayma · Q/E Eğilme · Space Zıpla/Aş · Sol Tık Ateş · Sağ Tık Nişan · R Şarjör · X Yetenek · G Sis · B Market · P Duraklat',
+    UI_CONTROL_HINTS: 'WASD Hareket · C Kayma · Q/E Eğilme · Space Zıpla/Aş · Sol/Sağ Tık Ateş/Nişan · R Şarjör · X Yetenek · K Bitirici · Y Refleks Odak · G Sis · B Market',
     UI_HUD_HP: 'SAĞLIK',
     UI_HUD_ARMOR: 'ZIRH',
     UI_HUD_AMMO: 'MERMİ',
@@ -227,7 +324,7 @@ export const LOCALIZATION_TABLE: Record<LocaleCode, Record<LocalizationKey, stri
     UI_HUD_DEFUSE_PROMPT: '[E Basılı Tut] Veri Çekirdeğini İmha Et',
     UI_HUD_SWITCH_PROMPT: '[E] Şalter Odası (45 sn Kesinti)',
     UI_HUD_ZIPLINE_PROMPT: '[E] Zipline Hattını Kullan',
-    UI_HUD_EXTRACT_PROMPT: '[E] Tahliye Sinyalini Başlat',
+    UI_HUD_EXTRACT_PROMPT: 'Tahliye Alanında Kal',
     UI_HUD_LOOT_PROMPT: '[E] İkmal Sandığını Aç',
     UI_HUD_CLICK_TO_AIM: 'Nişan kilitlemek için ekrana tıkla (veya Ok tuşları)',
     UI_HUD_EMP_PHASE: 'EMP FAZI',
@@ -256,6 +353,7 @@ export const LOCALIZATION_TABLE: Record<LocaleCode, Record<LocalizationKey, stri
     UI_MODAL_VICTORY_TITLE: 'ZAFER — GÖREV TAMAMLANDI',
     UI_MODAL_DEFEAT_TITLE: 'OPERASYON BAŞARISIZ',
     UI_MODAL_BUY_TITLE: 'TAKTİK İKMAL MARKETİ',
+    UI_BUY_PHASE_CLOSED: 'Satın alma fazı sona erdi — yeni turda tekrar açılır.',
     UI_STAT_ELIMS: 'Eleme',
     UI_STAT_HEADSHOTS: 'Kafa İsabeti',
     UI_STAT_ACCURACY: 'İsabet Oranı',
@@ -372,6 +470,102 @@ export const LOCALIZATION_TABLE: Record<LocaleCode, Record<LocalizationKey, stri
     UI_GFX_VOLUMETRICS: 'Hacimsel Işık',
     UI_GFX_ON: 'Açık',
     UI_GFX_OFF: 'Kapalı',
+    UI_SETTINGS_COMBAT: 'ÇATIŞMA VE KONTROL',
+    UI_SETTINGS_SENS: 'Fare Hassasiyeti',
+    UI_SETTINGS_FOV: 'Görüş Açısı (FOV)',
+    UI_SETTINGS_CROSSHAIR: 'Nişangah',
+    UI_SETTINGS_MUSIC: 'Dinamik Müzik',
+    UI_CROSSHAIR_CROSS: 'Artı',
+    UI_CROSSHAIR_DOT: 'Nokta',
+    UI_CROSSHAIR_CHEVRON: 'Şevron',
+    UI_HUD_ADRENALINE: 'ADRENALİN +12%',
+    UI_HUD_GRENADE_DANGER: 'EL BOMBASI',
+    UI_CAREER_RANK: 'RÜTBE',
+    UI_CAREER_XP_GAINED: 'KAZANILAN TP',
+    UI_CAREER_NEW_BEST: 'YENİ REKOR',
+    UI_BOT_DIFFICULTY: 'Bot Zorluğu',
+    UI_DIFF_RECRUIT: 'Acemi',
+    UI_DIFF_VETERAN: 'Uzman',
+    UI_DIFF_ELITE: 'Fedai',
+    UI_ALLIES_LABEL: 'Dost Ekip',
+    UI_HUD_SQUAD: 'FEDAİ TİMİ',
+    UI_GUNSMITH_FINISHES: 'Neo-Göktürk Kaplama',
+    UI_SKIN_OTUKEN_STEEL: 'Ötüken Çeliği',
+    UI_SKIN_OTUKEN_STEEL_SUB: 'Orhun damgalı fırçalanmış çelik ve ince tunç işleme.',
+    UI_SKIN_KULTIGIN_GOLD: 'Kül Tigin Altını',
+    UI_SKIN_KULTIGIN_GOLD_SUB: 'Koyu obsidyen gövde üzerine anizotropik altın telkari kakma.',
+    UI_SKIN_TURQUOISE_TAMGA: 'Turkuaz Damga',
+    UI_SKIN_TURQUOISE_TAMGA_SUB: 'Taktik titanyum gövde ve ışıldayan Göktürk turkuaz damga kanalları.',
+    UI_SKIN_BOZKURT_OBSIDIAN: 'Bozkurt Obsidyen',
+    UI_SKIN_BOZKURT_OBSIDIAN_SUB: 'Mat siyah dövme çelik, gümüş bozkurt oyması ve soğuk ay parlaması.',
+    UI_PREVIEW_AUTOSPIN: 'Oto Dönüş',
+    UI_PREVIEW_RESET: 'Sıfırla',
+    UI_PREVIEW_DRAG_HINT: 'Sürükle: 360° Çevir · Tekerlek: Yakınlaş',
+    UI_CTA_QUICKMATCH: 'Hızlı Eşleşme',
+    UI_CLOUD_ACCOUNT: 'Bulut Giriş',
+    UI_CLOUD_SYNCED: 'Bulut Senkron',
+    UI_CLOUD_SIGNIN_CTA: 'Google ile Bulut Kaydet',
+    UI_CLOUD_SIGNOUT: 'Çıkış',
+    UI_MP_TITLE: 'HERKESE AÇIK HIZLI EŞLEŞME',
+    UI_MP_SUBTITLE: 'Gerçek Zamanlı Genel PvP Lobileri',
+    UI_MP_ONLINE_COUNT: 'Çevrimiçi',
+    UI_MP_CONNECTING: 'Sunucuya bağlanıyor...',
+    UI_MP_CALLSIGN: 'Çağrı Kodu',
+    UI_MP_QUICKMATCH_BTN: 'HIZLI EŞLEŞME BAŞLAT',
+    UI_MP_PUBLIC_LOBBIES: 'Aktif Genel Lobiler',
+    UI_MP_REFRESH: 'Yenile',
+    UI_MP_NO_LOBBIES: 'Açık lobi yok — Hızlı Eşleşme ile ilk genel odayı kur.',
+    UI_MP_STATUS_LIVE: 'Çatışmada',
+    UI_MP_STATUS_OPEN: 'Açık',
+    UI_MP_JOINED: 'Odadasın',
+    UI_MP_JOIN_BTN: 'Katıl',
+    UI_MP_EMPTY_ROOM_TITLE: 'GENEL EŞLEŞMEYE HAZIR',
+    UI_MP_EMPTY_ROOM_DESC: 'Soldan bir mod seçip Hızlı Eşleşme başlat veya mevcut bir genel lobiye tek tıkla katıl. Yeni oyuncular çatışma sırasında bile canlı bağlanabilir.',
+    UI_MP_PLAYERS: 'Oyuncu',
+    UI_MP_BOT_BACKFILL_NOTE: 'Eksik slotlar akıllı botlarla desteklenir',
+    UI_MP_LEAVE_BTN: 'Ayrıl',
+    UI_MP_TEAM_FEDAI: 'FEDAİ TİMİ',
+    UI_MP_TEAM_HOSTILE: 'KARŞI TİM',
+    UI_MP_AWAITING_OPPONENTS: 'Rakipler bekleniyor (bot takviyesi aktif)',
+    UI_MP_CHAT_PLACEHOLDER: 'Lobi telsiz sohbeti...',
+    UI_MP_CHAT_INPUT: 'Telsiz mesajı yaz...',
+    UI_MP_CHAT_SEND: 'Gönder',
+    UI_MP_READY_ON: 'Hazır ✓',
+    UI_MP_READY_OFF: 'Hazır Ol',
+    UI_MP_DEPLOY_LIVE: 'CANLI LOBİYE İN',
+    UI_LB_TITLE: 'DERECELİ LİG VE KÜRESEL SIRALAMA',
+    UI_LB_SUBTITLE: 'Neo-Göktürk Rekabetçi RP Sıralaması',
+    UI_LB_LEAGUE: 'Lig',
+    UI_LB_WINS: 'Zafer',
+    UI_LB_LOADING: 'Sıralama yükleniyor...',
+    UI_LB_EMPTY: 'Henüz kayıtlı bulut lider yok — Google ile giriş yapıp ilk sırayı kap!',
+    UI_LB_LOAD_ERROR: 'Sıralama şu an yüklenemedi.',
+    MEDAL_FINISHER_KILL: 'KAMA BİTİRİCİ',
+    MEDAL_SHIELD_BREAKER: 'KALKAN KIRICI',
+    MEDAL_ZIPLINE_KILL: 'ZİPLİNE AVCI',
+    MEDAL_CLUTCH_KILL: 'SON NEFES',
+    MEDAL_AIRBORNE_KILL: 'HAVA SALDIRISI',
+    MEDAL_SLIDE_KILL: 'KAYARAK ELEME',
+    MEDAL_LONGSHOT_KILL: 'UZAK MESAFE',
+    UI_HUD_FLOW_MOMENTUM: 'AKIŞ',
+    UI_HUD_FOCUS_READY: 'REFLEKS ODAK HAZIR [Y / ALT]',
+    UI_HUD_FOCUS_ACTIVE: 'REFLEKS ODAK AKTİF',
+    UI_HUD_FINISHER_PROMPT: '[K / E] KAMA BİTİRİCİ',
+    UI_HUD_FINAL_KILL_SLOWMO: 'SON ELEME · AĞIR ÇEKİM',
+    RADIO_SPEAKER_HQ: 'TONYUKUK-KOMUTA',
+    RADIO_SPEAKER_SQUAD: 'FEDAİ-TİM',
+    RADIO_CONTACT: 'Temas kuruldu! Düşman unsurlar sektöre yayılıyor.',
+    RADIO_FLANK_ALERT: 'Dikkat! Düşman kanattan sızmaya çalışıyor.',
+    RADIO_HEAVY_SHIELD: 'Ağır balistik kalkan! Kafasını hedefle ya da yandan vur.',
+    RADIO_SHIELD_BROKEN: 'Balistik kalkan parçalandı — hedef tamamen açık!',
+    RADIO_FINISHER: 'Kusursuz Kama infazı! Sağlık ve zırh yenilendi.',
+    RADIO_STYLE_KILL: 'Yüksek kinetik vuruş! Akış momentumu tırmanıyor.',
+    RADIO_FOCUS_READY: 'Refleks Odak doldu! [Y] ile zamanı yavaşlat.',
+    RADIO_FOCUS_ACTIVE: 'Refleks Odak devrede — tüm hedefler ağır çekimde.',
+    RADIO_LOW_HP_CLUTCH: 'Kritik sağlık! Siper al ya da yakın bitiriciyle toparlan.',
+    RADIO_GRENADE_WARNING: 'EL BOMBASI! Derhal mevzi değiştir!',
+    RADIO_FINAL_KILL: 'Son hedef etkisiz hale getirildi! Sektör temiz.',
+    UI_CTA_MOBILE_PLAN: 'MOBİL PLAN (14 AJAN)',
   },
   'en-US': {
     GAME_TITLE: 'SENTINELS OF TONYUKUK',
@@ -389,7 +583,7 @@ export const LOCALIZATION_TABLE: Record<LocaleCode, Record<LocalizationKey, stri
     UI_CTA_OWNED: 'Owned',
     UI_CTA_CLOSE: 'Close',
     UI_LANG_LABEL: 'EN',
-    UI_CONTROL_HINTS: 'WASD Move · Shift Silent · C Slide · Q/E Peek · Space Jump/Vault · LMB Fire · RMB Aim · R Reload · X Ability · G Smoke · B Buy · P Pause',
+    UI_CONTROL_HINTS: 'WASD Move · C Slide · Q/E Peek · Space Jump/Vault · LMB/RMB Fire/ADS · R Reload · X Ability · K Finisher · Y Reflex Focus · G Smoke · B Buy',
     UI_HUD_HP: 'HEALTH',
     UI_HUD_ARMOR: 'ARMOR',
     UI_HUD_AMMO: 'AMMO',
@@ -413,7 +607,7 @@ export const LOCALIZATION_TABLE: Record<LocaleCode, Record<LocalizationKey, stri
     UI_HUD_DEFUSE_PROMPT: '[Hold E] Defuse Data Core',
     UI_HUD_SWITCH_PROMPT: '[E] Breaker Room (45s Blackout)',
     UI_HUD_ZIPLINE_PROMPT: '[E] Ride Zipline',
-    UI_HUD_EXTRACT_PROMPT: '[E] Call Extraction',
+    UI_HUD_EXTRACT_PROMPT: 'Hold Inside Extraction Zone',
     UI_HUD_LOOT_PROMPT: '[E] Open Supply Crate',
     UI_HUD_CLICK_TO_AIM: 'Click viewport to lock aim (or use Arrow keys)',
     UI_HUD_EMP_PHASE: 'EMP RING',
@@ -442,6 +636,7 @@ export const LOCALIZATION_TABLE: Record<LocaleCode, Record<LocalizationKey, stri
     UI_MODAL_VICTORY_TITLE: 'VICTORY — MISSION ACCOMPLISHED',
     UI_MODAL_DEFEAT_TITLE: 'OPERATION FAILED',
     UI_MODAL_BUY_TITLE: 'TACTICAL ARMORY SHOP',
+    UI_BUY_PHASE_CLOSED: 'Buy phase ended — opens again next round.',
     UI_STAT_ELIMS: 'Eliminations',
     UI_STAT_HEADSHOTS: 'Headshots',
     UI_STAT_ACCURACY: 'Accuracy',
@@ -558,6 +753,102 @@ export const LOCALIZATION_TABLE: Record<LocaleCode, Record<LocalizationKey, stri
     UI_GFX_VOLUMETRICS: 'Volumetric Rays',
     UI_GFX_ON: 'On',
     UI_GFX_OFF: 'Off',
+    UI_SETTINGS_COMBAT: 'COMBAT & CONTROLS',
+    UI_SETTINGS_SENS: 'Mouse Sensitivity',
+    UI_SETTINGS_FOV: 'Field of View',
+    UI_SETTINGS_CROSSHAIR: 'Crosshair',
+    UI_SETTINGS_MUSIC: 'Adaptive Music',
+    UI_CROSSHAIR_CROSS: 'Cross',
+    UI_CROSSHAIR_DOT: 'Dot',
+    UI_CROSSHAIR_CHEVRON: 'Chevron',
+    UI_HUD_ADRENALINE: 'ADRENALINE +12%',
+    UI_HUD_GRENADE_DANGER: 'FRAG GRENADE',
+    UI_CAREER_RANK: 'RANK',
+    UI_CAREER_XP_GAINED: 'XP EARNED',
+    UI_CAREER_NEW_BEST: 'NEW BEST',
+    UI_BOT_DIFFICULTY: 'Bot Difficulty',
+    UI_DIFF_RECRUIT: 'Recruit',
+    UI_DIFF_VETERAN: 'Veteran',
+    UI_DIFF_ELITE: 'Elite',
+    UI_ALLIES_LABEL: 'Allied Squad',
+    UI_HUD_SQUAD: 'FIRETEAM',
+    UI_GUNSMITH_FINISHES: 'Neo-Göktürk Finish',
+    UI_SKIN_OTUKEN_STEEL: 'Ötüken Steel',
+    UI_SKIN_OTUKEN_STEEL_SUB: 'Brushed gunmetal steel with engraved Orkhon tamga and bronze trim.',
+    UI_SKIN_KULTIGIN_GOLD: 'Kül Tigin Gold',
+    UI_SKIN_KULTIGIN_GOLD_SUB: 'Deep obsidian chassis inlaid with anisotropic ceremonial gold filigree.',
+    UI_SKIN_TURQUOISE_TAMGA: 'Turquoise Tamga',
+    UI_SKIN_TURQUOISE_TAMGA_SUB: 'Tactical titanium receiver with luminous turquoise Orkhon rune channels.',
+    UI_SKIN_BOZKURT_OBSIDIAN: 'Bozkurt Obsidian',
+    UI_SKIN_BOZKURT_OBSIDIAN_SUB: 'Matte forged black steel with etched silver wolf markings and moonlight glow.',
+    UI_PREVIEW_AUTOSPIN: 'Auto-Spin',
+    UI_PREVIEW_RESET: 'Reset',
+    UI_PREVIEW_DRAG_HINT: 'Drag: Orbit 360° · Scroll: Zoom',
+    UI_CTA_QUICKMATCH: 'Quick Match',
+    UI_CLOUD_ACCOUNT: 'Cloud Sign-In',
+    UI_CLOUD_SYNCED: 'Cloud Synced',
+    UI_CLOUD_SIGNIN_CTA: 'Save to Cloud with Google',
+    UI_CLOUD_SIGNOUT: 'Sign Out',
+    UI_MP_TITLE: 'PUBLIC ONLINE QUICK-MATCH',
+    UI_MP_SUBTITLE: 'Real-Time Public PvP Lobbies',
+    UI_MP_ONLINE_COUNT: 'Online',
+    UI_MP_CONNECTING: 'Connecting to server...',
+    UI_MP_CALLSIGN: 'Callsign',
+    UI_MP_QUICKMATCH_BTN: 'START QUICK MATCH',
+    UI_MP_PUBLIC_LOBBIES: 'Active Public Lobbies',
+    UI_MP_REFRESH: 'Refresh',
+    UI_MP_NO_LOBBIES: 'No open lobbies yet — click Quick Match to host the first room.',
+    UI_MP_STATUS_LIVE: 'In Match',
+    UI_MP_STATUS_OPEN: 'Open',
+    UI_MP_JOINED: 'Joined',
+    UI_MP_JOIN_BTN: 'Join',
+    UI_MP_EMPTY_ROOM_TITLE: 'READY FOR PUBLIC MATCHMAKING',
+    UI_MP_EMPTY_ROOM_DESC: 'Pick a mode and hit Quick Match or join any live public lobby. Other players can drop into your live match seamlessly at any time.',
+    UI_MP_PLAYERS: 'Players',
+    UI_MP_BOT_BACKFILL_NOTE: 'Open slots auto-filled by tactical bots',
+    UI_MP_LEAVE_BTN: 'Leave',
+    UI_MP_TEAM_FEDAI: 'FEDAI SQUAD',
+    UI_MP_TEAM_HOSTILE: 'HOSTILE SQUAD',
+    UI_MP_AWAITING_OPPONENTS: 'Awaiting live rivals (bot backfill active)',
+    UI_MP_CHAT_PLACEHOLDER: 'Lobby radio comms...',
+    UI_MP_CHAT_INPUT: 'Send radio message...',
+    UI_MP_CHAT_SEND: 'Send',
+    UI_MP_READY_ON: 'Ready ✓',
+    UI_MP_READY_OFF: 'Ready Up',
+    UI_MP_DEPLOY_LIVE: 'DEPLOY INTO LIVE LOBBY',
+    UI_LB_TITLE: 'RANKED LEAGUE & GLOBAL LEADERBOARD',
+    UI_LB_SUBTITLE: 'Neo-Göktürk Competitive RP Standings',
+    UI_LB_LEAGUE: 'League',
+    UI_LB_WINS: 'Wins',
+    UI_LB_LOADING: 'Loading standings...',
+    UI_LB_EMPTY: 'No cloud contenders yet — sign in with Google to claim #1!',
+    UI_LB_LOAD_ERROR: 'Could not load standings right now.',
+    MEDAL_FINISHER_KILL: 'KAMA FINISHER',
+    MEDAL_SHIELD_BREAKER: 'SHIELD BREAKER',
+    MEDAL_ZIPLINE_KILL: 'ZIPLINE HUNTER',
+    MEDAL_CLUTCH_KILL: 'LAST BREATH',
+    MEDAL_AIRBORNE_KILL: 'AIRBORNE STRIKE',
+    MEDAL_SLIDE_KILL: 'SLIDE KILL',
+    MEDAL_LONGSHOT_KILL: 'LONGSHOT',
+    UI_HUD_FLOW_MOMENTUM: 'FLOW',
+    UI_HUD_FOCUS_READY: 'REFLEX FOCUS READY [Y / ALT]',
+    UI_HUD_FOCUS_ACTIVE: 'REFLEX FOCUS ACTIVE',
+    UI_HUD_FINISHER_PROMPT: '[K / E] KAMA FINISHER',
+    UI_HUD_FINAL_KILL_SLOWMO: 'FINAL KILL · SLOW-MO',
+    RADIO_SPEAKER_HQ: 'TONYUKUK-CMD',
+    RADIO_SPEAKER_SQUAD: 'FEDAI-SQUAD',
+    RADIO_CONTACT: 'Contact! Hostile elements advancing into the sector.',
+    RADIO_FLANK_ALERT: 'Watch your flanks! Hostile squad maneuvering wide.',
+    RADIO_HEAVY_SHIELD: 'Heavy ballistic shield! Aim over viewport or flank the plate.',
+    RADIO_SHIELD_BROKEN: 'Ballistic shield shattered — target exposed!',
+    RADIO_FINISHER: 'Clean Kama execution! Health and armor siphoned.',
+    RADIO_STYLE_KILL: 'High-kinetic takedown! Flow momentum surging.',
+    RADIO_FOCUS_READY: 'Reflex Focus charged! Press [Y] to bend combat time.',
+    RADIO_FOCUS_ACTIVE: 'Reflex Focus engaged — hostiles slowed.',
+    RADIO_LOW_HP_CLUTCH: 'Critical vitals! Take cover or siphon HP with a finisher.',
+    RADIO_GRENADE_WARNING: 'FRAG OUT! Clear the blast zone now!',
+    RADIO_FINAL_KILL: 'Final hostile neutralized! Sector secured.',
+    UI_CTA_MOBILE_PLAN: 'MOBILE PLAN (14 AGENTS)',
   },
 };
 

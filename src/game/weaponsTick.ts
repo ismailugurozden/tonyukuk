@@ -101,6 +101,7 @@ export interface WeaponsTickContext {
   kursadReloadBuffTimer: number;
   maxArmor: number;
   maxHp: number;
+  mode?: string;
   mouseAdsHeld: boolean;
   mouseFireHeld: boolean;
   operatorId: OperatorId;
@@ -111,6 +112,8 @@ export interface WeaponsTickContext {
   recoilYaw: number;
   reloadTimer: number;
   reloading: boolean;
+  roundPhase?: string;
+  shieldHp?: number;
   shieldMesh: THREE.Mesh | null;
   shotIndexInSpray: number;
   sprayResetTimer: number;
@@ -140,7 +143,10 @@ export function updateWeaponsAndAbility(ctx: WeaponsTickContext, dt: number): vo
 
     // Selective fire execution (queued 3-round burst OR full-auto trigger hold)
     const wId = ctx.getActiveWeaponId();
-    if (ctx.burstRemaining > 0 && ctx.fireCooldown <= 0 && !ctx.reloading && !ctx.buyMenuOpen) {
+    const buyPhaseLocked = ctx.mode === 'otuken_5v5' && ctx.roundPhase === 'buy';
+    if (buyPhaseLocked) {
+      ctx.burstRemaining = 0;
+    } else if (ctx.burstRemaining > 0 && ctx.fireCooldown <= 0 && !ctx.reloading && !ctx.buyMenuOpen) {
       ctx.burstRemaining--;
       ctx.tryFireWeapon(false);
     } else if (
@@ -165,15 +171,17 @@ export function updateWeaponsAndAbility(ctx: WeaponsTickContext, dt: number): vo
       ctx.viewmodelObj.barrelHeatUniform.value = ctx.barrelHeat;
     }
 
-    // Reciprocating brass bolt carrier & charging handle spring return
+    // Reciprocating brass bolt carrier & charging handle spring return (yields to mechanical reload rack)
     ctx.boltBlowback = THREE.MathUtils.damp(ctx.boltBlowback, 0, 26, dt);
-    if (ctx.viewmodelObj?.boltMesh) {
-      ctx.viewmodelObj.boltMesh.position.z =
-        ctx.viewmodelObj.boltBaseZ + ctx.boltBlowback * 0.055;
-    }
-    if (ctx.viewmodelObj?.chargingHandle) {
-      ctx.viewmodelObj.chargingHandle.position.z =
-        ctx.viewmodelObj.chargingBaseZ + ctx.boltBlowback * 0.045;
+    if (!ctx.reloading) {
+      if (ctx.viewmodelObj?.boltMesh) {
+        ctx.viewmodelObj.boltMesh.position.z =
+          ctx.viewmodelObj.boltBaseZ + ctx.boltBlowback * 0.055;
+      }
+      if (ctx.viewmodelObj?.chargingHandle) {
+        ctx.viewmodelObj.chargingHandle.position.z =
+          ctx.viewmodelObj.chargingBaseZ + ctx.boltBlowback * 0.045;
+      }
     }
 
     // Recoil recovery & spray index reset
@@ -224,6 +232,7 @@ export function updateWeaponsAndAbility(ctx: WeaponsTickContext, dt: number): vo
       if (ctx.abilityTimer <= 0) {
         ctx.abilityState = 'cooldown';
         ctx.abilityTimer = op.cooldownSec;
+        if (ctx.shieldHp !== undefined) ctx.shieldHp = 0;
         if (ctx.shieldMesh) ctx.shieldMesh.visible = false;
         ctx.pushHudSnapshot();
       }

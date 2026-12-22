@@ -3,6 +3,24 @@ import type { LocaleCode } from './localization/locales';
 import { DEFAULT_LOADOUTS, PRIMARY_WEAPON_IDS } from './game/weapons';
 import { OPERATORS } from './game/operators';
 import { SentinelsEngine, type GraphicsSettings } from './game/engine';
+import {
+  DEFAULT_COMBAT_SETTINGS,
+  sanitizeCombatSettings,
+  type PlayerCombatSettings,
+} from './game/playerSettings';
+import {
+  applyMatchToCareer,
+  createEmptyCareerProfile,
+  loadCareerProfile,
+  saveCareerProfile,
+  type CareerProfile,
+  type MatchXpBreakdown,
+} from './game/careerStats';
+import {
+  loadWeaponSkins,
+  saveWeaponSkins,
+  type WeaponSkinId,
+} from './game/weaponSkins';
 import type {
   GameModeId,
   GamePhase,
@@ -12,11 +30,52 @@ import type {
   WeaponId,
   WeaponLoadout,
 } from './game/types';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import { TitleOverlay } from './components/TitleOverlay';
 import { TacticalHud } from './components/TacticalHud';
 import { GunsmithModal } from './components/GunsmithModal';
 import { BuyMenuModal } from './components/BuyMenuModal';
 import { StatusModal } from './components/StatusModal';
+import { PublicLobbyModal } from './components/PublicLobbyModal';
+import { LeaderboardModal } from './components/LeaderboardModal';
+import { MobilePlanModal } from './components/MobilePlanModal';
+import { MobileTouchHud } from './components/MobileTouchHud';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import {
+  loadMobileControlPrefs,
+  saveMobileControlPrefs,
+  sanitizeMobileControlPrefs,
+  type MobileControlPrefs,
+  type MobileTouchAction,
+} from './game/mobileControls';
+import {
+  computeGamepadLookDelta,
+  evaluateStandardGamepadFrame,
+  pulseGamepadRumble,
+} from './game/gamepadController';
+import { auth } from './services/firebase';
+import {
+  deleteCloudAccountAndData,
+  fetchCloudPlayerProfile,
+  signInWithGoogleCloud,
+  signOutGoogleCloud,
+  syncCloudProfileAndLeaderboard,
+} from './services/cloudProfile';
+import { MultiplayerClient } from './services/multiplayerClient';
+import { computeRankedDelta, mergeGuestAndCloudCareer } from './game/rankedLeague';
+import { sanitizeCallsign, type LobbyStatePayload } from './game/multiplayerProtocol';
+
+const CALLSIGN_STORAGE_KEY = 'sentinels_tonyukuk_callsign_v1';
+
+function loadSavedCallsign(): string {
+  try {
+    if (typeof window === 'undefined') return 'FEDAI-01';
+    const raw = window.localStorage.getItem(CALLSIGN_STORAGE_KEY);
+    return sanitizeCallsign(raw, 'FEDAI-01');
+  } catch {
+    return 'FEDAI-01';
+  }
+}
 
 const PREFS_STORAGE_KEY = 'sentinels_tonyukuk_prefs_v1';
 
@@ -27,6 +86,7 @@ interface SavedPrefs {
   loadouts: Record<WeaponId, WeaponLoadout>;
   muted: boolean;
   graphicsSettings: GraphicsSettings;
+  combatSettings: PlayerCombatSettings;
 }
 
 const DEFAULT_GRAPHICS: GraphicsSettings = {
@@ -43,6 +103,7 @@ function loadSavedPrefs(): SavedPrefs {
     loadouts: structuredClone(DEFAULT_LOADOUTS),
     muted: false,
     graphicsSettings: { ...DEFAULT_GRAPHICS },
+    combatSettings: { ...DEFAULT_COMBAT_SETTINGS },
   };
   try {
     const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
@@ -87,6 +148,7 @@ function loadSavedPrefs(): SavedPrefs {
       loadouts: mergedLoadouts,
       muted: typeof parsed.muted === 'boolean' ? parsed.muted : false,
       graphicsSettings,
+      combatSettings: sanitizeCombatSettings(parsed.combatSettings),
     };
   } catch {
     return defaults;
@@ -207,28 +269,407 @@ export default function App() {
   const [phase, setPhase] = useState<GamePhase>('title');
   const phaseRef = useRef<GamePhase>('title');
   const [mode, setMode] = useState<GameModeId>(() => parseInitialMode());
+  const modeRef = useRef<GameModeId>(mode);
   const [operatorId, setOperatorId] = useState<OperatorId>(
     () => initialPrefsRef.current!.operatorId
   );
   const [primaryWeapon, setPrimaryWeapon] = useState<WeaponId>(
     () => initialPrefsRef.current!.primaryWeapon
   );
+  const primaryWeaponRef = useRef<WeaponId>(primaryWeapon);
+  const [matchPrimaryWeapon, setMatchPrimaryWeapon] = useState<WeaponId>(
+    () => initialPrefsRef.current!.primaryWeapon
+  );
   const [loadouts, setLoadouts] = useState<Record<WeaponId, WeaponLoadout>>(
     () => initialPrefsRef.current!.loadouts
   );
+  const [weaponSkins, setWeaponSkins] = useState<Record<WeaponId, WeaponSkinId>>(() =>
+    loadWeaponSkins()
+  );
+  const weaponSkinsRef = useRef<Record<WeaponId, WeaponSkinId>>(weaponSkins);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [matchStats, setMatchStats] = useState<MatchStatsSnapshot | null>(null);
   const [gunsmithOpen, setGunsmithOpen] = useState(false);
+  const gunsmithAutoPausedRef = useRef(false);
   const [buyMenuOpen, setBuyMenuOpen] = useState(false);
+  const [deviceLostNotice, setDeviceLostNotice] = useState(false);
   const [muted, setMuted] = useState(() => initialPrefsRef.current!.muted);
   const [graphicsSettings, setGraphicsSettings] = useState<GraphicsSettings>(
     () => initialPrefsRef.current!.graphicsSettings
   );
+  const [combatSettings, setCombatSettings] = useState<PlayerCombatSettings>(
+    () => initialPrefsRef.current!.combatSettings
+  );
+  const [careerProfile, setCareerProfile] = useState<CareerProfile>(() => loadCareerProfile());
+  const careerProfileRef = useRef<CareerProfile>(careerProfile);
+  const [lastMatchXp, setLastMatchXp] = useState<MatchXpBreakdown | null>(null);
 
-  // Sync phaseRef for keyboard shortcuts
+  // Guest-first Callsign + Optional Firebase Cloud Account + Ranked Leaderboard state
+  const [callsign, setCallsign] = useState<string>(() => loadSavedCallsign());
+  const callsignRef = useRef<string>(callsign);
+  const [cloudUser, setCloudUser] = useState<{ uid: string; displayName: string | null } | null>(null);
+  const cloudUserRef = useRef<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [leaderboardOpen, setLeaderboardOpen] = useState(false);
+  const [mobilePlanOpen, setMobilePlanOpen] = useState<boolean>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('mobileplan') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [gamepadConnected, setGamepadConnected] = useState(false);
+  const [mobileControlPrefs, setMobileControlPrefs] = useState<MobileControlPrefs>(() => {
+    const loaded = loadMobileControlPrefs();
+    try {
+      const touchParam = new URLSearchParams(window.location.search).get('touch');
+      if (touchParam === '1') return { ...loaded, touchHudEnabled: true };
+      if (touchParam === '0') return { ...loaded, touchHudEnabled: false };
+    } catch {
+      // Ignore query parsing error
+    }
+    return loaded;
+  });
+
+  // Real-time Public Online Matchmaking & Live Multiplayer state
+  const [lobbyModalOpen, setLobbyModalOpen] = useState(false);
+  const [mpConnected, setMpConnected] = useState(false);
+  const [mpRttMs, setMpRttMs] = useState<number | null>(null);
+  const [mpClientId, setMpClientId] = useState<string | null>(null);
+  const mpClientIdRef = useRef<string | null>(null);
+  const [activeLobby, setActiveLobby] = useState<LobbyStatePayload | null>(null);
+  const activeLobbyRef = useRef<LobbyStatePayload | null>(null);
+  const [inOnlineMatch, setInOnlineMatch] = useState(false);
+  const inOnlineMatchRef = useRef(false);
+  const mpClientRef = useRef<MultiplayerClient | null>(null);
+  const cloudSyncTimerRef = useRef<number | null>(null);
+  const operatorIdRef = useRef<OperatorId>(operatorId);
+
+  // Sync refs for keyboard shortcuts and engine callbacks
   useEffect(() => {
     phaseRef.current = phase;
   }, [phase]);
+
+  useEffect(() => {
+    modeRef.current = mode;
+  }, [mode]);
+
+  useEffect(() => {
+    primaryWeaponRef.current = primaryWeapon;
+  }, [primaryWeapon]);
+
+  useEffect(() => {
+    careerProfileRef.current = careerProfile;
+  }, [careerProfile]);
+
+  useEffect(() => {
+    operatorIdRef.current = operatorId;
+  }, [operatorId]);
+
+  useEffect(() => {
+    callsignRef.current = callsign;
+    try {
+      window.localStorage.setItem(CALLSIGN_STORAGE_KEY, sanitizeCallsign(callsign, 'FEDAI-01'));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [callsign]);
+
+  useEffect(() => {
+    activeLobbyRef.current = activeLobby;
+  }, [activeLobby]);
+
+  useEffect(() => {
+    inOnlineMatchRef.current = inOnlineMatch;
+  }, [inOnlineMatch]);
+
+  useEffect(() => {
+    weaponSkinsRef.current = weaponSkins;
+    saveWeaponSkins(weaponSkins);
+  }, [weaponSkins]);
+
+  useEffect(() => {
+    engineRef.current?.setAdaptiveMobileDrs(mobileControlPrefs.touchHudEnabled);
+  }, [mobileControlPrefs.touchHudEnabled]);
+
+  // Debounced optional cloud profile & ranked leaderboard sync (never writes on ticks/keystrokes)
+  const scheduleCloudSync = useCallback(() => {
+    const user = cloudUserRef.current;
+    if (!user || !user.emailVerified) return;
+    if (cloudSyncTimerRef.current !== null) {
+      window.clearTimeout(cloudSyncTimerRef.current);
+    }
+    cloudSyncTimerRef.current = window.setTimeout(() => {
+      cloudSyncTimerRef.current = null;
+      const u = cloudUserRef.current;
+      if (!u || !u.emailVerified) return;
+      void syncCloudProfileAndLeaderboard({
+        uid: u.uid,
+        callsign: sanitizeCallsign(callsignRef.current, sanitizeCallsign(u.displayName, 'FEDAI-01')),
+        career: careerProfileRef.current,
+        preferredOperator: operatorIdRef.current,
+        preferredWeapon: primaryWeaponRef.current,
+        weaponSkins: weaponSkinsRef.current,
+      }).catch(() => {
+        // Error already logged by handleFirestoreError
+      });
+    }, 1500);
+  }, []);
+
+  // Optional Firebase Auth readiness gate + lossless Guest -> Cloud merge
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      cloudUserRef.current = user;
+      setAuthReady(true);
+      if (!user) {
+        setCloudUser(null);
+        return;
+      }
+      setCloudUser({ uid: user.uid, displayName: user.displayName });
+
+      try {
+        const cloudDoc = await fetchCloudPlayerProfile(user.uid);
+        if (cloudDoc) {
+          const mergedCareer = mergeGuestAndCloudCareer(careerProfileRef.current, {
+            xp: cloudDoc.xp,
+            rankedPoints: cloudDoc.rankedPoints,
+            matchesPlayed: cloudDoc.matchesPlayed,
+            matchesWon: cloudDoc.matchesWon,
+            totalElims: cloudDoc.totalElims,
+            totalHeadshots: cloudDoc.totalHeadshots,
+          });
+          careerProfileRef.current = mergedCareer;
+          setCareerProfile(mergedCareer);
+          saveCareerProfile(mergedCareer);
+
+          const safeName = sanitizeCallsign(cloudDoc.callsign, callsignRef.current);
+          setCallsign(safeName);
+
+          // Apply cloud skins without losing locally chosen overrides
+          setWeaponSkins((prev) => {
+            const next = { ...cloudDoc.weaponSkins, ...prev };
+            for (const wId of Object.keys(next) as WeaponId[]) {
+              engineRef.current?.setWeaponSkin(wId, next[wId]);
+            }
+            return next;
+          });
+        } else if (user.displayName) {
+          setCallsign(sanitizeCallsign(user.displayName, callsignRef.current));
+        }
+
+        if (user.emailVerified) {
+          scheduleCloudSync();
+        }
+      } catch {
+        // Keep local guest state smoothly if Firestore is temporarily unreachable
+      }
+    });
+    return () => {
+      unsub();
+      if (cloudSyncTimerRef.current !== null) {
+        window.clearTimeout(cloudSyncTimerRef.current);
+      }
+    };
+  }, [scheduleCloudSync]);
+
+  // Debounced cloud sync whenever skins, operator, or primary weapon change while signed in
+  useEffect(() => {
+    if (!authReady || !cloudUser) return;
+    scheduleCloudSync();
+  }, [authReady, cloudUser, weaponSkins, operatorId, primaryWeapon, scheduleCloudSync]);
+
+  // Real-time WebSocket Multiplayer client lifecycle
+  useEffect(() => {
+    const client = new MultiplayerClient({
+      onConnectionChange: (connected, rtt) => {
+        setMpConnected(connected);
+        setMpRttMs(rtt);
+      },
+      onWelcome: (id) => {
+        mpClientIdRef.current = id;
+        setMpClientId(id);
+      },
+      onLobbyState: (lobby) => {
+        setActiveLobby(lobby);
+        if (!lobby) {
+          setInOnlineMatch(false);
+          engineRef.current?.clearRemotePlayers();
+          return;
+        }
+        const local = lobby.players.find((p) => p.id === mpClientIdRef.current);
+        if (local && lobby.status === 'in_match') {
+          engineRef.current?.syncRemotePlayers(mpClientIdRef.current, local.team, lobby.players);
+        }
+      },
+      onSnapshot: (players) => {
+        const localId = mpClientIdRef.current;
+        const local = players.find((p) => p.id === localId);
+        if (local && inOnlineMatchRef.current) {
+          engineRef.current?.syncRemotePlayers(localId, local.team, players);
+        }
+      },
+      onCombatFire: (shooterId) => {
+        if (inOnlineMatchRef.current) {
+          engineRef.current?.triggerRemotePlayerFire(shooterId);
+        }
+      },
+      onCombatHit: (hit) => {
+        if (inOnlineMatchRef.current && hit.targetId === mpClientIdRef.current) {
+          engineRef.current?.applyMultiplayerServerHit(
+            hit.remainingHp,
+            hit.remainingArmor,
+            hit.isHeadshot
+          );
+        }
+      },
+      onCombatElim: (ev) => {
+        if (inOnlineMatchRef.current) {
+          engineRef.current?.pushMultiplayerElim({
+            killer: ev.attackerCallsign,
+            victim: ev.targetCallsign,
+            weaponId: ev.weaponId,
+            headshot: ev.isHeadshot,
+            isPlayerKiller: ev.attackerId === mpClientIdRef.current,
+          });
+        }
+      },
+      onCombatRespawn: (ev) => {
+        if (inOnlineMatchRef.current && ev.playerId === mpClientIdRef.current) {
+          engineRef.current?.applyMultiplayerRespawn(ev.x, ev.y, ev.z, ev.hp, ev.armor);
+        }
+      },
+      onChat: (entry) => {
+        setActiveLobby((prev) => {
+          if (!prev) return prev;
+          if (prev.chat.some((c) => c.id === entry.id)) return prev;
+          return { ...prev, chat: [...prev.chat.slice(-24), entry] };
+        });
+      },
+    });
+    mpClientRef.current = client;
+    return () => {
+      client.dispose();
+      mpClientRef.current = null;
+    };
+  }, []);
+
+  // Push local player pose at 20Hz while playing inside an active public online match
+  useEffect(() => {
+    if (!inOnlineMatch || phase !== 'playing') {
+      engineRef.current?.setMultiplayerCallbacks(null);
+      return;
+    }
+
+    engineRef.current?.setMultiplayerCallbacks({
+      onFire: (wId) => {
+        mpClientRef.current?.sendFire(wId);
+      },
+      onHitClaim: (targetId, wId, isHeadshot) => {
+        mpClientRef.current?.sendHitClaim(targetId, wId, isHeadshot);
+      },
+    });
+
+    const poseTimer = window.setInterval(() => {
+      const eng = engineRef.current;
+      const client = mpClientRef.current;
+      if (!eng || !client || !client.isConnected()) return;
+      client.sendPose(eng.getLocalMultiplayerPose());
+    }, 50);
+
+    return () => {
+      window.clearInterval(poseTimer);
+      engineRef.current?.setMultiplayerCallbacks(null);
+    };
+  }, [inOnlineMatch, phase]);
+
+  // Hardware Gamepad (Backbone One / DualSense / Xbox) connection detection & live 60/120Hz polling
+  useEffect(() => {
+    const refreshGamepadState = () => {
+      const pads = typeof navigator !== 'undefined' && typeof navigator.getGamepads === 'function'
+        ? Array.from(navigator.getGamepads()).filter(Boolean)
+        : [];
+      setGamepadConnected(pads.length > 0);
+    };
+    refreshGamepadState();
+    window.addEventListener('gamepadconnected', refreshGamepadState);
+    window.addEventListener('gamepaddisconnected', refreshGamepadState);
+    return () => {
+      window.removeEventListener('gamepadconnected', refreshGamepadState);
+      window.removeEventListener('gamepaddisconnected', refreshGamepadState);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (phase !== 'playing' || !gamepadConnected || buyMenuOpen || gunsmithOpen) return;
+    let rafId = 0;
+    let prevPressed: boolean[] = [];
+    let lastTime = performance.now();
+    let wasFiring = false;
+    let wasAds = false;
+
+    const tickGamepad = (now: number) => {
+      const dtSec = Math.min(0.05, Math.max(0.004, (now - lastTime) / 1000));
+      lastTime = now;
+      const pads = typeof navigator.getGamepads === 'function' ? navigator.getGamepads() : [];
+      const activePad = Array.from(pads).find((p) => p && p.connected);
+      const eng = engineRef.current;
+
+      if (activePad && eng) {
+        const { state, nextPressed } = evaluateStandardGamepadFrame(
+          activePad.axes,
+          activePad.buttons,
+          prevPressed
+        );
+        prevPressed = nextPressed;
+
+        eng.setTouchMove(state.moveRight, state.moveForward);
+        if (state.ads !== wasAds) {
+          wasAds = state.ads;
+          eng.setTouchAds(state.ads);
+        }
+        if (state.firing !== wasFiring) {
+          wasFiring = state.firing;
+          eng.setTouchFire(state.firing);
+          if (state.firing && mobileControlPrefs.hapticsEnabled) {
+            pulseGamepadRumble(0.55, 0.35, 45);
+          }
+        }
+        for (const action of state.triggeredActions) {
+          eng.triggerTouchAction(action);
+        }
+
+        const look = computeGamepadLookDelta(
+          { x: activePad.axes[2] ?? 0, y: activePad.axes[3] ?? 0 },
+          {
+            curve: 'dynamic_s_curve',
+            isAds: state.ads,
+            sensitivity: mobileControlPrefs.touchSensitivity,
+            dtSec,
+          }
+        );
+        if (look.dYaw !== 0 || look.dPitch !== 0) {
+          eng.applyGyroDelta(look.dYaw, look.dPitch);
+        }
+      }
+      rafId = window.requestAnimationFrame(tickGamepad);
+    };
+
+    rafId = window.requestAnimationFrame(tickGamepad);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      engineRef.current?.setTouchMove(0, 0);
+      engineRef.current?.setTouchFire(false);
+      engineRef.current?.setTouchAds(false);
+    };
+  }, [
+    phase,
+    gamepadConnected,
+    buyMenuOpen,
+    gunsmithOpen,
+    mobileControlPrefs.touchSensitivity,
+    mobileControlPrefs.hapticsEnabled,
+  ]);
 
   // Persist user preferences in localStorage
   useEffect(() => {
@@ -240,12 +681,13 @@ export default function App() {
         loadouts,
         muted,
         graphicsSettings,
+        combatSettings,
       };
       window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(payload));
     } catch {
       // Ignore storage quota or private-mode failures
     }
-  }, [locale, operatorId, primaryWeapon, loadouts, muted, graphicsSettings]);
+  }, [locale, operatorId, primaryWeapon, loadouts, muted, graphicsSettings, combatSettings]);
 
   // Mount Three.js engine ONCE in isolated ref container so React HUD never resets WebGL
   useEffect(() => {
@@ -257,18 +699,47 @@ export default function App() {
     const prefs = initialPrefsRef.current!;
 
     const engine = new SentinelsEngine(el, {
-      onHudUpdate: (snap) => setHud(snap),
-      onPhaseChange: (nextPhase) => setPhase(nextPhase),
-      onMatchEnd: (stats) => setMatchStats(stats),
+      onHudUpdate: (snap) => {
+        setHud(snap);
+        if (snap.activeSlot === 1 && PRIMARY_WEAPON_IDS.includes(snap.weaponId)) {
+          setMatchPrimaryWeapon((prev) => (prev === snap.weaponId ? prev : snap.weaponId));
+          if (modeRef.current !== 'otuken_5v5') {
+            setPrimaryWeapon((prev) => (prev === snap.weaponId ? prev : snap.weaponId));
+          }
+        }
+      },
+      onPhaseChange: (nextPhase) => {
+        setPhase(nextPhase);
+        if (nextPhase === 'playing' || nextPhase === 'title' || nextPhase === 'gameover') {
+          gunsmithAutoPausedRef.current = false;
+          setGunsmithOpen(false);
+        }
+      },
+      onMatchEnd: (stats) => {
+        setMatchStats(stats);
+        const rpDelta = computeRankedDelta({
+          victory: stats.victory,
+          eliminations: stats.eliminations,
+          headshots: stats.headshots,
+          isOnlineMatch: inOnlineMatchRef.current,
+        });
+        const { nextProfile, breakdown } = applyMatchToCareer(
+          careerProfileRef.current,
+          stats,
+          rpDelta
+        );
+        careerProfileRef.current = nextProfile;
+        setCareerProfile(nextProfile);
+        setLastMatchXp(breakdown);
+        saveCareerProfile(nextProfile);
+        scheduleCloudSync();
+      },
       onBuyMenuToggle: (open) => setBuyMenuOpen(open),
       // The canvas freezes silently when the GPU backend cannot be rebuilt. Without a
       // reload prompt the only symptom is a dead picture, which reads as a hard crash.
       onDeviceLost: (recovered) => {
         if (!recovered) {
-          window.alert(
-            'GPU aygiti kaybedildi ve geri yuklenemedi. Sayfayi yenilemeniz gerekiyor.\n\n' +
-              'The GPU device was lost and could not be recovered. Please reload the page.'
-          );
+          setDeviceLostNotice(true);
         }
       },
     });
@@ -280,8 +751,13 @@ export default function App() {
     for (const wId of Object.keys(prefs.loadouts) as WeaponId[]) {
       engine.setLoadout(wId, prefs.loadouts[wId]);
     }
+    const initialSkins = weaponSkinsRef.current;
+    for (const wId of Object.keys(initialSkins) as WeaponId[]) {
+      engine.setWeaponSkin(wId, initialSkins[wId]);
+    }
     engine.setPrimaryWeapon(prefs.primaryWeapon);
     engine.setGraphicsSettings(prefs.graphicsSettings);
+    engine.setCombatSettings(prefs.combatSettings);
     engine.setMode(initialMode);
 
     // Support ?autostart=1 to boot directly into playing state
@@ -300,6 +776,16 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.repeat) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
       if (e.code === 'KeyM') {
         setMuted((prev) => {
           const next = !prev;
@@ -307,10 +793,18 @@ export default function App() {
           return next;
         });
       } else if (e.code === 'KeyU') {
+        if (phaseRef.current === 'gameover') return;
         setGunsmithOpen((prev) => {
+          if (!prev && document.querySelector('[data-modal="true"]') !== null) {
+            return prev;
+          }
           const next = !prev;
           if (next && phaseRef.current === 'playing') {
+            gunsmithAutoPausedRef.current = true;
             engineRef.current?.pauseGame();
+          } else if (!next && gunsmithAutoPausedRef.current && phaseRef.current === 'paused') {
+            gunsmithAutoPausedRef.current = false;
+            engineRef.current?.resumeGame();
           }
           return next;
         });
@@ -338,10 +832,14 @@ export default function App() {
   }, []);
 
   const handleSelectWeapon = useCallback((nextWeapon: WeaponId) => {
+    if (phaseRef.current !== 'title' && mode === 'otuken_5v5') {
+      return;
+    }
     engineRef.current?.playUiClick();
     setPrimaryWeapon(nextWeapon);
+    setMatchPrimaryWeapon(nextWeapon);
     engineRef.current?.setPrimaryWeapon(nextWeapon);
-  }, []);
+  }, [mode]);
 
   const handleUpdateLoadout = useCallback((wId: WeaponId, next: WeaponLoadout) => {
     engineRef.current?.playUiClick();
@@ -349,10 +847,22 @@ export default function App() {
     engineRef.current?.setLoadout(wId, next);
   }, []);
 
+  const handleSelectSkin = useCallback((wId: WeaponId, skinId: WeaponSkinId) => {
+    engineRef.current?.playUiClick();
+    setWeaponSkins((prev) => ({ ...prev, [wId]: skinId }));
+    engineRef.current?.setWeaponSkin(wId, skinId);
+  }, []);
+
   const handleDeploy = useCallback(() => {
     setGunsmithOpen(false);
     setBuyMenuOpen(false);
     (document.activeElement as HTMLElement | null)?.blur?.();
+    if (modeRef.current === 'otuken_5v5') {
+      setMatchPrimaryWeapon('mpt76x');
+    } else {
+      setMatchPrimaryWeapon(primaryWeaponRef.current);
+      engineRef.current?.setPrimaryWeapon(primaryWeaponRef.current);
+    }
     engineRef.current?.startMatch();
   }, []);
 
@@ -376,8 +886,103 @@ export default function App() {
   const handleReturnTitle = useCallback(() => {
     setGunsmithOpen(false);
     setBuyMenuOpen(false);
+    setInOnlineMatch(false);
+    mpClientRef.current?.leaveLobby();
+    engineRef.current?.clearRemotePlayers();
+    setMatchPrimaryWeapon(primaryWeaponRef.current);
+    engineRef.current?.setPrimaryWeapon(primaryWeaponRef.current);
     engineRef.current?.returnToTitle();
   }, []);
+
+  const handleSignInCloud = useCallback(async () => {
+    setAuthBusy(true);
+    try {
+      await signInWithGoogleCloud();
+    } catch {
+      // User closed popup or cancelled sign-in — keep guest session active
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  const handleSignOutCloud = useCallback(async () => {
+    setAuthBusy(true);
+    try {
+      await signOutGoogleCloud();
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  const handleDeleteCloudAccount = useCallback(async () => {
+    const uid = auth.currentUser?.uid;
+    if (!uid) return { ok: false };
+    setAuthBusy(true);
+    try {
+      const res = await deleteCloudAccountAndData(uid);
+      if (res.ok) {
+        const empty = createEmptyCareerProfile();
+        careerProfileRef.current = empty;
+        setCareerProfile(empty);
+        saveCareerProfile(empty);
+        setCallsign('FEDAI-01');
+      }
+      return res;
+    } catch {
+      return { ok: false };
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  const handleOpenQuickMatch = useCallback(() => {
+    engineRef.current?.playUiClick();
+    mpClientRef.current?.connect();
+    setLobbyModalOpen(true);
+  }, []);
+
+  const handleQuickMatch = useCallback((targetMode: GameModeId) => {
+    engineRef.current?.playUiClick();
+    setMode(targetMode);
+    engineRef.current?.setMode(targetMode);
+    const activeWpn = primaryWeaponRef.current;
+    mpClientRef.current?.quickMatch({
+      mode: targetMode,
+      callsign: sanitizeCallsign(callsignRef.current, 'FEDAI-01'),
+      operatorId: operatorIdRef.current,
+      weaponId: activeWpn,
+      skinId: weaponSkinsRef.current[activeWpn] ?? 'otuken_steel',
+      rankedPoints: careerProfileRef.current.rankedPoints ?? 1000,
+    });
+  }, []);
+
+  const handleJoinPublicLobby = useCallback((lobbyId: string) => {
+    engineRef.current?.playUiClick();
+    const activeWpn = primaryWeaponRef.current;
+    mpClientRef.current?.joinLobby(lobbyId, {
+      mode: modeRef.current,
+      callsign: sanitizeCallsign(callsignRef.current, 'FEDAI-01'),
+      operatorId: operatorIdRef.current,
+      weaponId: activeWpn,
+      skinId: weaponSkinsRef.current[activeWpn] ?? 'otuken_steel',
+      rankedPoints: careerProfileRef.current.rankedPoints ?? 1000,
+    });
+  }, []);
+
+  const handleDeployOnline = useCallback(() => {
+    const lobby = activeLobbyRef.current;
+    if (!lobby) return;
+    setLobbyModalOpen(false);
+    setMode(lobby.mode);
+    engineRef.current?.setMode(lobby.mode);
+    mpClientRef.current?.startMatch();
+    setInOnlineMatch(true);
+    const local = lobby.players.find((p) => p.id === mpClientIdRef.current);
+    if (local) {
+      engineRef.current?.syncRemotePlayers(mpClientIdRef.current, local.team, lobby.players);
+    }
+    handleDeploy();
+  }, [handleDeploy]);
 
   const handleOpenBuyMenu = useCallback(() => {
     setBuyMenuOpen(true);
@@ -391,8 +996,8 @@ export default function App() {
 
   const handlePurchase = useCallback((itemId: string) => {
     const ok = engineRef.current?.purchaseItem(itemId);
-    if (ok && ['mpt76x', 'ak38', 'kirgiz9', 'bora338', 'turan12'].includes(itemId)) {
-      setPrimaryWeapon(itemId as WeaponId);
+    if (ok && PRIMARY_WEAPON_IDS.includes(itemId as WeaponId)) {
+      setMatchPrimaryWeapon(itemId as WeaponId);
     }
   }, []);
 
@@ -402,6 +1007,59 @@ export default function App() {
       engineRef.current?.setGraphicsSettings(next);
       return next;
     });
+  }, []);
+
+  const handleUpdateCombatSettings = useCallback((partial: Partial<PlayerCombatSettings>) => {
+    engineRef.current?.playUiClick();
+    setCombatSettings((prev) => {
+      const next = sanitizeCombatSettings({ ...prev, ...partial });
+      engineRef.current?.setCombatSettings(next);
+      return next;
+    });
+  }, []);
+
+  const handleUpdateMobileControlPrefs = useCallback((partial: Partial<MobileControlPrefs>) => {
+    setMobileControlPrefs((prev) => {
+      const next = sanitizeMobileControlPrefs({ ...prev, ...partial });
+      saveMobileControlPrefs(next);
+      return next;
+    });
+  }, []);
+
+  const handleToggleTouchHud = useCallback(() => {
+    engineRef.current?.playUiClick();
+    setMobileControlPrefs((prev) => {
+      const next = sanitizeMobileControlPrefs({ ...prev, touchHudEnabled: !prev.touchHudEnabled });
+      saveMobileControlPrefs(next);
+      return next;
+    });
+  }, []);
+
+  const handleTouchMove = useCallback((right: number, forward: number) => {
+    engineRef.current?.setTouchMove(right, forward);
+  }, []);
+
+  const handleTouchLookDelta = useCallback(
+    (dxPx: number, dyPx: number) => {
+      engineRef.current?.applyTouchLook(dxPx, dyPx, mobileControlPrefs.touchSensitivity);
+    },
+    [mobileControlPrefs.touchSensitivity]
+  );
+
+  const handleGyroDelta = useCallback((dYawRad: number, dPitchRad: number) => {
+    engineRef.current?.applyGyroDelta(dYawRad, dPitchRad);
+  }, []);
+
+  const handleTouchFireChange = useCallback((active: boolean) => {
+    engineRef.current?.setTouchFire(active);
+  }, []);
+
+  const handleTouchAdsChange = useCallback((active: boolean) => {
+    engineRef.current?.setTouchAds(active);
+  }, []);
+
+  const handleTouchAction = useCallback((action: MobileTouchAction) => {
+    engineRef.current?.triggerTouchAction(action);
   }, []);
 
   return (
@@ -424,10 +1082,31 @@ export default function App() {
           onSelectOperator={handleSelectOperator}
           selectedWeapon={primaryWeapon}
           onSelectWeapon={handleSelectWeapon}
-          onDeploy={handleDeploy}
+          onDeploy={() => {
+            setInOnlineMatch(false);
+            engineRef.current?.clearRemotePlayers();
+            handleDeploy();
+          }}
           onOpenGunsmith={() => setGunsmithOpen(true)}
+          onOpenQuickMatch={handleOpenQuickMatch}
+          onOpenLeaderboard={() => {
+            engineRef.current?.playUiClick();
+            setLeaderboardOpen(true);
+          }}
+          onOpenMobilePlan={() => {
+            engineRef.current?.playUiClick();
+            setMobilePlanOpen(true);
+          }}
+          touchHudEnabled={mobileControlPrefs.touchHudEnabled}
+          onToggleTouchHud={handleToggleTouchHud}
+          cloudUser={cloudUser}
+          authBusy={authBusy}
+          onSignInCloud={() => void handleSignInCloud()}
           muted={muted}
           onToggleMute={handleToggleMute}
+          careerProfile={careerProfile}
+          combatSettings={combatSettings}
+          onUpdateCombatSettings={handleUpdateCombatSettings}
         />
       )}
 
@@ -439,9 +1118,13 @@ export default function App() {
           mode={mode}
           operatorId={operatorId}
           muted={muted}
+          touchHudEnabled={mobileControlPrefs.touchHudEnabled}
+          onToggleTouchHud={handleToggleTouchHud}
+          combatSettings={combatSettings}
           onToggleMute={handleToggleMute}
           onTogglePause={handlePause}
           onOpenGunsmith={() => {
+            gunsmithAutoPausedRef.current = true;
             engineRef.current?.pauseGame();
             setGunsmithOpen(true);
           }}
@@ -450,16 +1133,48 @@ export default function App() {
         />
       )}
 
-      {/* 5v5 Tactical Buy Menu Modal */}
+      {/* Playable Mobile Touch, 4-Finger Claw & Gyroscope Combat Overlay (auto-hidden when hardware controller connects) */}
+      {phase === 'playing' &&
+        mobileControlPrefs.touchHudEnabled &&
+        !gamepadConnected &&
+        !buyMenuOpen &&
+        !gunsmithOpen && (
+          <MobileTouchHud
+            locale={locale}
+            mode={mode}
+            hud={hud}
+            prefs={mobileControlPrefs}
+            onUpdatePrefs={handleUpdateMobileControlPrefs}
+            onMove={handleTouchMove}
+            onLookDelta={handleTouchLookDelta}
+            onGyroDelta={handleGyroDelta}
+            onFireChange={handleTouchFireChange}
+            onAdsChange={handleTouchAdsChange}
+            onAction={handleTouchAction}
+            onOpenBuyMenu={handleOpenBuyMenu}
+          />
+        )}
+
+      {/* 5v5 Tactical Buy Menu Modal (List & Mobile Radial Buy Wheel) */}
       {phase === 'playing' && buyMenuOpen && (
         <BuyMenuModal
           locale={locale}
+          mode={mode}
+          roundPhase={hud.roundPhase}
           credits={hud.credits}
-          activePrimary={primaryWeapon}
+          activePrimary={mode === 'otuken_5v5' ? matchPrimaryWeapon : primaryWeapon}
           armorTier={hud.armorTier}
+          armor={hud.armor}
           hasDefuseKit={hud.hasDefuseKit}
           smokes={hud.smokes}
           flashes={hud.flashes}
+          defaultViewMode={
+            mobileControlPrefs.touchHudEnabled ? 'radial' : mobileControlPrefs.buyMenuMode
+          }
+          hapticsEnabled={mobileControlPrefs.hapticsEnabled}
+          onChangeViewMode={(nextMode) =>
+            handleUpdateMobileControlPrefs({ buyMenuMode: nextMode })
+          }
           onBuy={handlePurchase}
           onClose={handleCloseBuyMenu}
         />
@@ -472,9 +1187,16 @@ export default function App() {
         stats={matchStats}
         graphicsSettings={graphicsSettings}
         onUpdateGraphics={handleUpdateGraphics}
+        combatSettings={combatSettings}
+        onUpdateCombatSettings={handleUpdateCombatSettings}
+        careerProfile={careerProfile}
+        lastMatchXp={lastMatchXp}
         onResume={handleResume}
         onRestart={handleDeploy}
-        onOpenGunsmith={() => setGunsmithOpen(true)}
+        onOpenGunsmith={() => {
+          gunsmithAutoPausedRef.current = false;
+          setGunsmithOpen(true);
+        }}
         onReturnTitle={handleReturnTitle}
       />
 
@@ -482,13 +1204,99 @@ export default function App() {
       {gunsmithOpen && (
         <GunsmithModal
           locale={locale}
-          weaponId={primaryWeapon}
+          weaponId={phase !== 'title' && mode === 'otuken_5v5' ? matchPrimaryWeapon : primaryWeapon}
           loadouts={loadouts}
+          weaponSkins={weaponSkins}
+          lockWeaponSwitch={phase !== 'title' && mode === 'otuken_5v5'}
           onSelectWeapon={handleSelectWeapon}
           onUpdateLoadout={handleUpdateLoadout}
-          onClose={() => setGunsmithOpen(false)}
+          onSelectSkin={handleSelectSkin}
+          onClose={() => {
+            setGunsmithOpen(false);
+            if (gunsmithAutoPausedRef.current && phaseRef.current === 'paused') {
+              gunsmithAutoPausedRef.current = false;
+              engineRef.current?.resumeGame();
+            }
+          }}
         />
       )}
+
+      {/* Public Online Quick-Match & Lobby Modal */}
+      {lobbyModalOpen && (
+        <PublicLobbyModal
+          locale={locale}
+          selectedMode={mode}
+          callsign={callsign}
+          onChangeCallsign={(next) => setCallsign(next.slice(0, 24))}
+          connected={mpConnected}
+          rttMs={mpRttMs}
+          clientId={mpClientId}
+          activeLobby={activeLobby}
+          onQuickMatch={handleQuickMatch}
+          onJoinLobby={handleJoinPublicLobby}
+          onLeaveLobby={() => mpClientRef.current?.leaveLobby()}
+          onToggleReady={(ready) => mpClientRef.current?.setReady(ready)}
+          onDeployOnline={handleDeployOnline}
+          onSendChat={(text) => mpClientRef.current?.sendChat(text)}
+          onClose={() => setLobbyModalOpen(false)}
+        />
+      )}
+
+      {/* Ranked League & Global Leaderboard Modal */}
+      {leaderboardOpen && (
+        <LeaderboardModal
+          locale={locale}
+          careerProfile={careerProfile}
+          callsign={sanitizeCallsign(callsign, 'FEDAI-01')}
+          cloudUser={cloudUser}
+          authBusy={authBusy}
+          onSignInCloud={() => void handleSignInCloud()}
+          onSignOutCloud={() => void handleSignOutCloud()}
+          onDeleteCloudAccount={handleDeleteCloudAccount}
+          onClose={() => setLeaderboardOpen(false)}
+        />
+      )}
+
+      {/* Mobile App Engineering Plan (7 Android + 7 iOS Agents) Modal */}
+      {mobilePlanOpen && (
+        <MobilePlanModal
+          locale={locale}
+          onClose={() => setMobilePlanOpen(false)}
+        />
+      )}
+
+      {/* In-App GPU Device Loss Recovery Overlay (iFrame-safe, zero window.alert) */}
+      {deviceLostNotice && (
+        <div
+          data-modal="true"
+          role="alertdialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4"
+        >
+          <div className="tactical-cut w-full max-w-[460px] bg-[#0c1219] border border-[#ef4444]/60 p-6 space-y-4 text-center">
+            <h2
+              className="text-lg font-bold tracking-wider text-white"
+              style={{ fontFamily: 'var(--font-display)' }}
+            >
+              {locale === 'tr-TR' ? 'GPU BAĞLANTISI KAYBEDİLDİ' : 'GPU DEVICE LOST'}
+            </h2>
+            <p className="text-xs text-[#cbd5e1] leading-relaxed">
+              {locale === 'tr-TR'
+                ? 'Grafik aygıtı sıfırlandı ve otomatik kurtarılamadı. Devam etmek için sayfayı yenileyin.'
+                : 'The graphics device was lost and could not recover automatically. Reload the page to continue.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-5 py-2.5 bg-[#ef4444] hover:bg-[#dc2626] text-xs font-mono font-bold text-white cursor-pointer"
+            >
+              {locale === 'tr-TR' ? 'SAYFAYI YENİLE' : 'RELOAD PAGE'}
+            </button>
+          </div>
+        </div>
+      )}
+      {/* Offline / Low-Connectivity Status Toast */}
+      <OfflineIndicator locale={locale} />
     </main>
   );
 }

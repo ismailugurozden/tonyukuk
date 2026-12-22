@@ -236,6 +236,44 @@ export interface HudSnapshot {
   multiKillTier: 'none' | 'double' | 'triple' | 'quad' | 'ace';
   multiKillTimer: number;
   pingBearingDeg: number | null;
+  adrenalineActive?: boolean;
+  adrenalineTimer?: number;
+  grenadeDanger?: {
+    inDanger: boolean;
+    distanceMeters: number;
+    fuseRemaining: number;
+    directionRad: number;
+  };
+  allies?: Array<{
+    id: string;
+    callsign: string;
+    hp: number;
+    maxHp: number;
+    alive: boolean;
+  }>;
+  botDifficulty?: 'recruit' | 'veteran' | 'elite';
+  flowMomentum?: number;
+  flowTier?: 1 | 2 | 3 | 4;
+  reflexFocusReady?: boolean;
+  reflexFocusActive?: boolean;
+  reflexFocusTimer?: number;
+  reflexFocusDuration?: number;
+  finisherTarget?: {
+    callsign: string;
+    distance: number;
+    reason: 'stunned' | 'low_hp' | 'flanked' | 'shield_broken';
+  } | null;
+  activeStyleMedal?: {
+    labelKey: LocalizationKey;
+    bonusScore: number;
+    accent: 'turquoise' | 'amber' | 'crimson';
+  } | null;
+  finalKillSlowMo?: boolean;
+  radioComms?: {
+    speakerKey: LocalizationKey;
+    lineKey: LocalizationKey;
+    priority: 'normal' | 'urgent';
+  } | null;
 }
 
 export type FireMode = 'auto' | 'burst' | 'semi';

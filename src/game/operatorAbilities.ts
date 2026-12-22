@@ -44,6 +44,7 @@ import type {
   OperatorId,
   WeaponId,
 } from './types';
+import type { ExplosionKind } from './explosionMath';
 
 import type {
   ActiveSmoke,
@@ -132,14 +133,37 @@ export interface AbilitiesContext {
   usedStreaks: Set<string>;
   yaw: number;
 
-  applyDamageToEnemy(     enemy: EnemyActor,     dmg: number,     headshot: boolean,     weaponId: WeaponId   ): void;
+  applyDamageToEnemy(
+    enemy: EnemyActor,
+    dmg: number,
+    headshot: boolean,
+    weaponId: WeaponId,
+    countAsShotHit?: boolean,
+    opts?: { isExplosive?: boolean; isFinisher?: boolean }
+  ): void;
   disposeObject3D(root: THREE.Object3D): void;
   getActiveWeaponId(): WeaponId;
+  hasLineOfSight?(
+    fromX: number,
+    fromZ: number,
+    toX: number,
+    toZ: number,
+    distance: number,
+    fromY?: number,
+    toY?: number
+  ): boolean;
   notifyEnemiesOfSound(     soundX: number,     soundZ: number,     kind: SoundStimulusInput['kind']   ): void;
   pushHudSnapshot(): void;
   resetAmmoPools(): void;
   showBanner(key: LocalizationKey): void;
   spawnParticles(x: number, y: number, z: number, count: number, colorHex: number, speed?: number, sizeScale?: number): void;
+  spawnExplosion?(
+    x: number,
+    y: number,
+    z: number,
+    scale?: number,
+    kind?: ExplosionKind
+  ): void;
 }
 
 export function triggerOperatorAbility(ctx: AbilitiesContext): void {
@@ -153,13 +177,24 @@ export function triggerOperatorAbility(ctx: AbilitiesContext): void {
       // Raven Thermal UAV: highlights enemies through walls for 6s
       ctx.showBanner('OP_BORTE_ACTIVE');
     } else if (ctx.operatorId === 'tugrul') {
-      // 350 HP Ballistic Shield + front flash burst
+      // 350 HP Ballistic Shield + frontal LOS flash burst
       ctx.shieldHp = 350;
       if (ctx.shieldMesh) ctx.shieldMesh.visible = true;
+      const fwdX = -Math.sin(ctx.yaw);
+      const fwdZ = -Math.cos(ctx.yaw);
       for (const e of ctx.enemies) {
         if (!e.alive) continue;
-        const dist = Math.hypot(e.x - ctx.px, e.z - ctx.pz);
-        if (dist < 14) e.stunTimer = Math.max(e.stunTimer, 2.5);
+        const dx = e.x - ctx.px;
+        const dz = e.z - ctx.pz;
+        const horizDist = Math.hypot(dx, dz);
+        const dist3D = Math.hypot(dx, e.y + 1.45 - (ctx.py + 1.45), dz);
+        if (dist3D >= 14) continue;
+        const inFront = horizDist < 1e-4 || (dx / horizDist) * fwdX + (dz / horizDist) * fwdZ > 0.35;
+        if (!inFront) continue;
+        const clear =
+          !ctx.hasLineOfSight ||
+          ctx.hasLineOfSight(ctx.px, ctx.pz, e.x, e.z, dist3D, ctx.py + 1.45, e.y + 1.45);
+        if (clear) e.stunTimer = Math.max(e.stunTimer, 2.5);
       }
       ctx.showBanner('OP_TUGRUL_ACTIVE');
     } else if (ctx.operatorId === 'almila') {
@@ -168,28 +203,48 @@ export function triggerOperatorAbility(ctx: AbilitiesContext): void {
       ctx.armor = Math.min(ctx.maxArmor, ctx.armor + 25);
       ctx.showBanner('OP_ALMILA_ACTIVE');
     } else if (ctx.operatorId === 'kursad') {
-      // 12m EMP Shock Cell disabling enemies/turrets
+      // 16m EMP Shock Cell disabling visible enemies within LOS
       for (const e of ctx.enemies) {
         if (!e.alive) continue;
-        const dist = Math.hypot(e.x - ctx.px, e.z - ctx.pz);
-        if (dist <= 16) {
-          e.stunTimer = 5.5;
-          ctx.spawnParticles(e.x, e.y + 1.2, e.z, 10, 0x38bdf8, 4.5);
+        const dist3D = Math.hypot(e.x - ctx.px, e.y + 1.2 - (ctx.py + 1.2), e.z - ctx.pz);
+        if (dist3D <= 16) {
+          const clear =
+            !ctx.hasLineOfSight ||
+            ctx.hasLineOfSight(ctx.px, ctx.pz, e.x, e.z, dist3D, ctx.py + 1.2, e.y + 1.2);
+          if (clear) {
+            e.stunTimer = 5.5;
+            ctx.spawnParticles(e.x, e.y + 1.2, e.z, 10, 0x38bdf8, 4.5);
+          }
         }
       }
       ctx.audio.playExplosion();
+      ctx.spawnExplosion?.(ctx.px, ctx.py + 0.1, ctx.pz, 1.15, 'emp');
       ctx.showBanner('OP_KURSAD_ACTIVE');
     } else if (ctx.operatorId === 'tomris') {
       // Optical Refraction Cloak (breaks on firing)
       ctx.showBanner('OP_TOMRIS_ACTIVE');
     } else if (ctx.operatorId === 'bilge') {
-      // Deploy 200 HP Autonomous Suppression Turret in front of player
+      // Deploy 200 HP Autonomous Suppression Turret in front of player (raycasted so it never clips into walls)
       if (ctx.activeTurret) {
         ctx.scene.remove(ctx.activeTurret.root);
         ctx.disposeObject3D(ctx.activeTurret.root);
       }
-      const tx = ctx.px - Math.sin(ctx.yaw) * 2.4;
-      const tz = ctx.pz - Math.cos(ctx.yaw) * 2.4;
+      const fwdX = -Math.sin(ctx.yaw);
+      const fwdZ = -Math.cos(ctx.yaw);
+      let deployDist = 2.4;
+      if (ctx.arena) {
+        _v1.set(ctx.px, ctx.py + 0.9, ctx.pz);
+        _dir.set(fwdX, 0, fwdZ).normalize();
+        ctx.raycaster.set(_v1, _dir);
+        ctx.raycaster.far = 2.6;
+        const hits = ctx.raycaster.intersectObjects(ctx.arena.shootableMeshes, false);
+        if (hits.length > 0) {
+          deployDist = Math.max(0.75, hits[0].distance - 0.55);
+        }
+      }
+      const bound = (ctx.arena?.arenaBound ?? 32) - 1.0;
+      const tx = THREE.MathUtils.clamp(ctx.px + fwdX * deployDist, -bound, bound);
+      const tz = THREE.MathUtils.clamp(ctx.pz + fwdZ * deployDist, -bound, bound);
       const turret = buildTurretModel(ctx.mats);
       turret.root.position.set(tx, ctx.py, tz);
       ctx.scene.add(turret.root);
@@ -212,16 +267,22 @@ export function triggerOperatorAbility(ctx: AbilitiesContext): void {
 export function throwVolumetricSmoke(ctx: AbilitiesContext): void {
     if (ctx.smokesCount <= 0) return;
     ctx.smokesCount--;
-    const sx = THREE.MathUtils.clamp(
-      ctx.px - Math.sin(ctx.yaw) * 9,
-      -(ctx.arena?.arenaBound ?? 32),
-      ctx.arena?.arenaBound ?? 32
-    );
-    const sz = THREE.MathUtils.clamp(
-      ctx.pz - Math.cos(ctx.yaw) * 9,
-      -(ctx.arena?.arenaBound ?? 32),
-      ctx.arena?.arenaBound ?? 32
-    );
+    const fwdX = -Math.sin(ctx.yaw);
+    const fwdZ = -Math.cos(ctx.yaw);
+    let throwDist = 9.0;
+    if (ctx.arena) {
+      _v1.set(ctx.px, ctx.py + 1.25, ctx.pz);
+      _dir.set(fwdX, 0, fwdZ).normalize();
+      ctx.raycaster.set(_v1, _dir);
+      ctx.raycaster.far = 9.0;
+      const hits = ctx.raycaster.intersectObjects(ctx.arena.shootableMeshes, false);
+      if (hits.length > 0) {
+        throwDist = Math.max(1.2, hits[0].distance - 0.8);
+      }
+    }
+    const bound = ctx.arena?.arenaBound ?? 32;
+    const sx = THREE.MathUtils.clamp(ctx.px + fwdX * throwDist, -bound, bound);
+    const sz = THREE.MathUtils.clamp(ctx.pz + fwdZ * throwDist, -bound, bound);
 
     const smokeGroup = new THREE.Group();
     const smokeHandle = createVolumetricSmokeMaterial();
@@ -238,12 +299,13 @@ export function throwVolumetricSmoke(ctx: AbilitiesContext): void {
       puff.position.set(ox, oy, oz);
       smokeGroup.add(puff);
     }
-    smokeGroup.position.set(sx, 0, sz);
+    smokeGroup.position.set(sx, ctx.py, sz);
     ctx.scene.add(smokeGroup);
     ctx.activeSmokes.push({
       group: smokeGroup,
       mat: smokeHandle,
       x: sx,
+      y: ctx.py,
       z: sz,
       radius: 3.6,
       life: 14,
@@ -256,8 +318,12 @@ export function throwVolumetricSmoke(ctx: AbilitiesContext): void {
 export function throwFlashbang(ctx: AbilitiesContext): void {
     if (ctx.flashesCount <= 0) return;
     ctx.flashesCount--;
-    // Raycast forward up to 10m so flashbang bounces off close walls instead of clipping through
+    // Raycast forward along actual 3D throw vector up to 10m so flashbang bounces off
+    // close walls and never teleports behind cover when aiming upward/downward.
     let popDist = 10;
+    let fx = ctx.px - Math.sin(ctx.yaw) * popDist;
+    let fy = ctx.py + 1.2;
+    let fz = ctx.pz - Math.cos(ctx.yaw) * popDist;
     if (ctx.arena) {
       ctx.camera.getWorldPosition(_v1);
       ctx.camera.getWorldDirection(_dir);
@@ -267,11 +333,14 @@ export function throwFlashbang(ctx: AbilitiesContext): void {
       if (wallHits.length > 0) {
         popDist = Math.max(1.2, wallHits[0].distance - 0.6);
       }
+      const bound = ctx.arena.arenaBound ?? 32;
+      fx = THREE.MathUtils.clamp(_v1.x + _dir.x * popDist, -bound, bound);
+      fy = Math.max(ctx.py + 0.35, _v1.y + _dir.y * popDist);
+      fz = THREE.MathUtils.clamp(_v1.z + _dir.z * popDist, -bound, bound);
     }
-    const fx = ctx.px - Math.sin(ctx.yaw) * popDist;
-    const fz = ctx.pz - Math.cos(ctx.yaw) * popDist;
     ctx.audio.playExplosion();
-    ctx.spawnParticles(fx, 1.2, fz, 18, 0xffffff, 8);
+    ctx.spawnExplosion?.(fx, Math.max(0.1, fy - 0.15), fz, 0.52, 'emp');
+    ctx.spawnParticles(fx, fy, fz, 18, 0xffffff, 8);
     ctx.cameraTrauma = Math.min(1, ctx.cameraTrauma + 0.35);
 
     // Self-flash glare when detonating right in front of player's face
@@ -281,15 +350,24 @@ export function throwFlashbang(ctx: AbilitiesContext): void {
 
     // Blast inside volumetric smoke carves a 2.5s radial visibility cutout!
     for (const smoke of ctx.activeSmokes) {
-      if (Math.hypot(smoke.x - fx, smoke.z - fz) < smoke.radius + 4.5) {
+      if (
+        Math.hypot(smoke.x - fx, smoke.z - fz) < smoke.radius + 4.5 &&
+        Math.abs((smoke.y ?? 0) - fy) <= 4.0
+      ) {
         smoke.cutoutTimer = 2.5;
       }
     }
-    // Stun nearby enemies and alert distant guards via explosion acoustic wave
+    // Stun nearby enemies with clear LOS and alert distant guards via explosion acoustic wave
     for (const e of ctx.enemies) {
       if (!e.alive) continue;
-      if (Math.hypot(e.x - fx, e.z - fz) < 12) {
-        e.stunTimer = Math.max(e.stunTimer, 3.5);
+      const dist3D = Math.hypot(e.x - fx, e.y + 1.45 - fy, e.z - fz);
+      if (dist3D < 12) {
+        const clear =
+          !ctx.hasLineOfSight ||
+          ctx.hasLineOfSight(fx, fz, e.x, e.z, dist3D, fy, e.y + 1.45);
+        if (clear) {
+          e.stunTimer = Math.max(e.stunTimer, 3.5);
+        }
       }
     }
     ctx.notifyEnemiesOfSound(fx, fz, 'explosion');
@@ -326,9 +404,14 @@ export function triggerScorestreak(ctx: AbilitiesContext): void {
     } else if (streak.id === 'mortar') {
       ctx.audio.playExplosion();
       ctx.cameraTrauma = Math.min(1, ctx.cameraTrauma + 0.6);
+      let mortarBlasts = 0;
       for (const e of ctx.enemies) {
         if (e.alive) {
-          ctx.applyDamageToEnemy(e, 65, false, ctx.getActiveWeaponId());
+          if (mortarBlasts < 4) {
+            ctx.spawnExplosion?.(e.x, e.y, e.z, 1.3, 'mortar');
+            mortarBlasts++;
+          }
+          ctx.applyDamageToEnemy(e, 65, false, ctx.getActiveWeaponId(), false, { isExplosive: true });
           ctx.spawnParticles(e.x, e.y + 1, e.z, 14, 0xf59e0b, 8);
         }
       }
@@ -352,7 +435,12 @@ export function triggerTacticalPing(ctx: AbilitiesContext): void {
 
     const enemyHitMeshes: THREE.Object3D[] = [];
     for (const e of ctx.enemies) {
-      if (e.alive) enemyHitMeshes.push(e.headMesh, e.bodyMesh);
+      if (e.alive) {
+        enemyHitMeshes.push(e.headMesh, e.bodyMesh);
+        if (e.heavyShieldHitMesh && (e.heavyShieldHp ?? 0) > 0 && !e.heavyShieldBroken) {
+          enemyHitMeshes.push(e.heavyShieldHitMesh);
+        }
+      }
     }
     const worldHits = ctx.raycaster.intersectObjects(ctx.arena.shootableMeshes, false);
     const enemyHits = ctx.raycaster.intersectObjects(enemyHitMeshes, false);
@@ -449,6 +537,9 @@ export function updateLaserSight(ctx: AbilitiesContext, dt: number): void {
     for (const e of ctx.enemies) {
       if (!e.alive) continue;
       ctx.laserTargetsScratch.push(e.headMesh, e.bodyMesh);
+      if (e.heavyShieldHitMesh && (e.heavyShieldHp ?? 0) > 0 && !e.heavyShieldBroken) {
+        ctx.laserTargetsScratch.push(e.heavyShieldHitMesh);
+      }
     }
     if (ctx.laserTargetsScratch.length > 0) {
       ctx.laserHitsScratch.length = 0;

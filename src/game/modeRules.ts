@@ -60,6 +60,7 @@ import type {
   RoundEconomyState,
   RoundPhase,
 } from './types';
+import type { ExplosionKind } from './explosionMath';
 
 import type {
   EnemyActor,
@@ -142,13 +143,17 @@ export interface ModeRulesContext {
   flyoverAngle: number;
   graphicsSettings: GraphicsSettings;
   heldKeys: Set<string>;
+  hp?: number;
   justPressed: Set<string>;
   matchElapsed: number;
   mats: MaterialLibrary;
   maxArmor: number;
   mode: GameModeId;
+  burstRemaining?: number;
+  inspectTimer?: number;
   phaseTimer: number;
   plantProgress: number;
+  plateTimer?: number;
   platesCount: number;
   playerScore: number;
   powerOut: boolean;
@@ -156,9 +161,11 @@ export interface ModeRulesContext {
   px: number;
   py: number;
   pz: number;
+  reloading?: boolean;
   roundPhase: RoundPhase;
   scene: THREE.Scene;
   score: number;
+  slideTimer?: number;
   smokesCount: number;
   weaponMount: THREE.Group;
   ziplineActive: boolean;
@@ -166,7 +173,13 @@ export interface ModeRulesContext {
   ziplineT: number;
   ziplineTo: THREE.Vector3;
 
-  applyDamageToPlayer(     amount: number,     isExplosive?: boolean,     attackerX?: number,     attackerZ?: number   ): void;
+  applyDamageToPlayer(
+    amount: number,
+    isExplosive?: boolean,
+    attackerX?: number,
+    attackerZ?: number,
+    bypassDefenses?: boolean
+  ): void;
   disposeObject3D(root: THREE.Object3D): void;
   finishOtukenRound(playerWon: boolean, objBonus: boolean): void;
   getNearInteractable(): InteractablePoint | null;
@@ -174,6 +187,14 @@ export interface ModeRulesContext {
   resetAmmoPools(): void;
   setBuyMenuOpen(open: boolean): void;
   showBanner(key: LocalizationKey): void;
+  spawnExplosion?(
+    x: number,
+    y: number,
+    z: number,
+    scale?: number,
+    kind?: ExplosionKind
+  ): void;
+  cameraTrauma?: number;
   startRoundOrSession(resetLoadoutAmmo: boolean): void;
   triggerMatchEnd(victory: boolean): void;
 }
@@ -252,7 +273,11 @@ export function updateModeRulesAndInteractables(ctx: ModeRulesContext, dt: numbe
         }
         if (ctx.bombTimer <= 0) {
           ctx.audio.playExplosion();
-          ctx.finishOtukenRound(ctx.bombPlantedByPlayer, true);
+          ctx.spawnExplosion?.(ctx.bombX, 0, ctx.bombZ, 1.85, 'bomb');
+          if (ctx.cameraTrauma !== undefined) {
+            ctx.cameraTrauma = Math.min(1, ctx.cameraTrauma + 0.72);
+          }
+          ctx.finishOtukenRound(ctx.bombPlantedByPlayer, ctx.bombPlantedByPlayer);
         }
       } else if (ctx.roundPhase === 'end') {
         ctx.phaseTimer -= dt;
@@ -310,8 +335,26 @@ export function updateModeRulesAndInteractables(ctx: ModeRulesContext, dt: numbe
         if (ctx.empDmgAcc >= 1) {
           const tick = Math.floor(ctx.empDmgAcc);
           ctx.empDmgAcc -= tick;
-          ctx.applyDamageToPlayer(tick, true);
+          ctx.applyDamageToPlayer(tick, false, undefined, undefined, true);
         }
+      }
+
+      // EMP zone also damages hostiles caught outside the safe ring
+      let anyEnemyDiedToEmp = false;
+      for (const e of ctx.enemies) {
+        if (!e.alive) continue;
+        if (Math.hypot(e.x, e.z) > emp.arenaRadius) {
+          e.hp -= emp.damagePerSec * dt;
+          if (e.hp <= 0) {
+            e.alive = false;
+            e.koTimer = 0.42;
+            e.telegraphLaser.visible = false;
+            anyEnemyDiedToEmp = true;
+          }
+        }
+      }
+      if (anyEnemyDiedToEmp && ctx.enemies.every((e) => !e.alive)) {
+        ctx.triggerMatchEnd(true);
       }
     }
 
@@ -326,13 +369,19 @@ export function updateModeRulesAndInteractables(ctx: ModeRulesContext, dt: numbe
       }
     }
 
-    // 5. Hold-to-Plant / Hold-to-Defuse for 5v5 Data Core Sites (prevents instant self-defusal!)
-    const inter = ctx.getNearInteractable();
-    const holdingE = ctx.heldKeys.has('KeyE') && !ctx.buyMenuOpen;
+    // 5. Hold-to-Plant / Hold-to-Defuse for 5v5 Data Core Sites (prevents instant self-defusal
+    // and enforces proximity to the ACTUAL planted core coordinates rather than any empty site!)
+    const playerAlive = (ctx.hp ?? 100) > 0;
+    const inter = playerAlive ? ctx.getNearInteractable() : null;
+    const holdingE = playerAlive && ctx.heldKeys.has('KeyE') && !ctx.buyMenuOpen;
     const onBombSite =
       ctx.mode === 'otuken_5v5' &&
       inter !== null &&
       (inter.type === 'site_a' || inter.type === 'site_b');
+    const nearPlantedBomb =
+      ctx.mode === 'otuken_5v5' &&
+      ctx.bombPlanted &&
+      Math.hypot(ctx.px - ctx.bombX, ctx.pz - ctx.bombZ) <= 3.8;
 
     // Planting is an attacker-only action. Sides alternate per round, so the player may
     // only plant on their attacking rounds; on the hostiles' rounds this branch is closed
@@ -346,7 +395,12 @@ export function updateModeRulesAndInteractables(ctx: ModeRulesContext, dt: numbe
         ctx.plantProgress = 0;
         spawnPlantedCore(ctx, inter.x, inter.z, true);
       }
-    } else if (onBombSite && canPlayerDefuseBomb(ctx.bombPlanted, ctx.bombPlantedByPlayer)) {
+    } else if (
+      playerAlive &&
+      ctx.roundPhase === 'planted' &&
+      nearPlantedBomb &&
+      canPlayerDefuseBomb(ctx.bombPlanted, ctx.bombPlantedByPlayer)
+    ) {
       const defuseSec = getDefuseDuration(ctx.economy.hasDefuseKit);
       ctx.plantProgress = advanceHoldProgress(ctx.plantProgress, dt, defuseSec, holdingE);
       if (ctx.plantProgress >= 1) {
@@ -359,12 +413,17 @@ export function updateModeRulesAndInteractables(ctx: ModeRulesContext, dt: numbe
     }
 
     // 6. Instant Interactables ([E] Zipline / Breaker / Loot / Extract)
-    if (inter && ctx.justPressed.has('KeyE')) {
-      if (inter.type === 'zipline_a' || inter.type === 'zipline_b') {
+    if (playerAlive && inter && ctx.justPressed.has('KeyE')) {
+      if ((inter.type === 'zipline_a' || inter.type === 'zipline_b') && !ctx.ziplineActive) {
         ctx.ziplineActive = true;
         ctx.ziplineT = 0;
         ctx.ziplineFrom.set(ctx.px, ctx.py, ctx.pz);
         ctx.ziplineTo.set(inter.targetX ?? 0, inter.targetY ?? 0, inter.targetZ ?? 0);
+        if (ctx.reloading !== undefined) ctx.reloading = false;
+        if (ctx.plateTimer !== undefined) ctx.plateTimer = 0;
+        if (ctx.inspectTimer !== undefined) ctx.inspectTimer = 0;
+        if (ctx.slideTimer !== undefined) ctx.slideTimer = 0;
+        if (ctx.burstRemaining !== undefined) ctx.burstRemaining = 0;
         ctx.audio.playAbility(620, 1280);
       } else if (inter.type === 'breaker' && !ctx.powerOut) {
         ctx.powerOut = true;
@@ -376,8 +435,12 @@ export function updateModeRulesAndInteractables(ctx: ModeRulesContext, dt: numbe
         }
         ctx.showBanner('UI_HUD_POWER_OUT');
         ctx.audio.playExplosion();
+        ctx.spawnExplosion?.(inter.x, 0.8, inter.z, 0.85, 'emp');
       } else if (inter.type === 'loot') {
         inter.used = true;
+        if (inter.mesh) {
+          inter.mesh.visible = false;
+        }
         ctx.armor = 100;
         ctx.maxArmor = 100;
         ctx.economy.armorTier = 4;
@@ -394,27 +457,49 @@ export function updateModeRulesAndInteractables(ctx: ModeRulesContext, dt: numbe
       ctx.pushHudSnapshot();
     }
 
-    // Continuous Extraction hold when standing inside Altai Helipad
-    if (ctx.mode === 'caravan_extraction' && inter && inter.type === 'extract') {
-      ctx.extractProgress = Math.min(1, ctx.extractProgress + dt * 0.22);
-      if (ctx.extractProgress >= 1) {
-        ctx.triggerMatchEnd(true);
+    // Continuous Extraction hold when standing inside Altai Helipad (decays if player leaves or dies)
+    if (ctx.mode === 'caravan_extraction') {
+      if (playerAlive && inter && inter.type === 'extract') {
+        ctx.extractProgress = Math.min(1, ctx.extractProgress + dt * 0.22);
+        if (ctx.extractProgress >= 1) {
+          ctx.triggerMatchEnd(true);
+        }
+      } else if (ctx.extractProgress > 0) {
+        ctx.extractProgress = Math.max(0, ctx.extractProgress - dt * 0.18);
       }
     }
   }
 
 export function updateTitleFlyover(ctx: ModeRulesContext, dt: number): void {
     if (!ctx.arena) return;
-    ctx.flyoverAngle += dt * 0.14;
-    const r = ctx.arena.flyoverRadius;
-    const cx = ctx.arena.flyoverCenter.x;
-    const cy = ctx.arena.flyoverCenter.y;
-    const cz = ctx.arena.flyoverCenter.z;
-    ctx.camera.position.set(
-      cx + Math.sin(ctx.flyoverAngle) * r,
-      cy + 7.5 + Math.sin(ctx.flyoverAngle * 1.6) * 1.6,
-      cz + Math.cos(ctx.flyoverAngle) * r
-    );
-    ctx.camera.lookAt(cx, cy - 1.2, cz);
+    ctx.flyoverAngle += dt * 0.22;
+    const t = ctx.flyoverAngle;
+    const mapId = ctx.arena.mapId;
+
+    if (mapId === 'silk_citadel') {
+      // Unobstructed grand Caravanserai courtyard vista: frames arches, lanterns, banners, monolith & Anatolian mountains
+      // Slight negative lookX shifts the monumental archway right-of-center, leaving calm negative space for the left title column.
+      const swayX = Math.sin(t * 0.55) * 3.1;
+      const swayY = Math.sin(t * 0.42) * 0.45;
+      const swayZ = Math.cos(t * 0.35) * 2.2;
+      ctx.camera.position.set(swayX, 3.85 + swayY, 26.8 + swayZ);
+      ctx.camera.lookAt(-3.6 + swayX * 0.18, 2.55, -8.5);
+    } else if (mapId === 'altai_vault') {
+      const swayX = Math.sin(t * 0.5) * 3.2;
+      const swayY = Math.sin(t * 0.38) * 0.4;
+      ctx.camera.position.set(swayX, 3.2 + swayY, 16.5 + Math.cos(t * 0.32) * 1.8);
+      ctx.camera.lookAt(-2.6, 2.1, -6.0);
+    } else {
+      const r = Math.min(ctx.arena.flyoverRadius, mapId === 'caspian_rig' ? 28 : 38);
+      const cx = ctx.arena.flyoverCenter.x;
+      const cy = ctx.arena.flyoverCenter.y;
+      const cz = ctx.arena.flyoverCenter.z;
+      ctx.camera.position.set(
+        cx + Math.sin(t * 0.6) * r,
+        cy + 8.5 + Math.sin(t * 0.9) * 1.4,
+        cz + Math.cos(t * 0.6) * r
+      );
+      ctx.camera.lookAt(cx - 2.4, cy - 0.8, cz);
+    }
     ctx.weaponMount.visible = false;
   }

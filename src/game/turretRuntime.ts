@@ -8,10 +8,13 @@
 import * as THREE from 'three/webgpu';
 
 import { TacticalAudio } from './audio';
+import { OPERATORS } from './operators';
 
 import type {
+  OperatorId,
   WeaponId,
 } from './types';
+import type { ExplosionKind } from './explosionMath';
 
 import type {
   ActiveTurret,
@@ -49,19 +52,38 @@ import {
 } from './combatDamage';
 
 export interface TurretContext {
+  abilityState?: 'ready' | 'active' | 'cooldown';
+  abilityTimer?: number;
   activeTurret: ActiveTurret | null;
   audio: TacticalAudio;
   enemies: EnemyActor[];
+  mode?: string;
+  operatorId?: OperatorId;
   px: number;
   py: number;
   pz: number;
+  roundPhase?: string;
   scene: THREE.Scene;
   yaw: number;
 
-  applyDamageToEnemy(     enemy: EnemyActor,     dmg: number,     headshot: boolean,     weaponId: WeaponId   ): void;
+  applyDamageToEnemy(
+    enemy: EnemyActor,
+    dmg: number,
+    headshot: boolean,
+    weaponId: WeaponId,
+    countAsShotHit?: boolean
+  ): void;
   disposeObject3D(root: THREE.Object3D): void;
-  /** True when nothing solid blocks the segment; the turret must not shoot through walls. */
-  hasLineOfSight(fromX: number, fromZ: number, toX: number, toZ: number, distance: number): boolean;
+  /** True when nothing solid blocks the 3D segment; the turret must not shoot through walls. */
+  hasLineOfSight(
+    fromX: number,
+    fromZ: number,
+    toX: number,
+    toZ: number,
+    distance: number,
+    fromY?: number,
+    toY?: number
+  ): boolean;
   spawnParticles(
     x: number,
     y: number,
@@ -70,6 +92,14 @@ export interface TurretContext {
     colorHex: number,
     speed: number
   ): void;
+  spawnExplosion?(
+    x: number,
+    y: number,
+    z: number,
+    scale?: number,
+    kind?: ExplosionKind
+  ): void;
+  pushHudSnapshot?(): void;
   spawnTracer(from: THREE.Vector3, to: THREE.Vector3, colorHex?: number): void;
 }
 
@@ -100,17 +130,29 @@ export function applyDamageToTurret(ctx: TurretContext, amount: number): void {
     ctx.scene.remove(turret.root);
     ctx.disposeObject3D(turret.root);
     ctx.activeTurret = null;
+    if (ctx.abilityState === 'active' && (!ctx.operatorId || ctx.operatorId === 'bilge')) {
+      ctx.abilityState = 'cooldown';
+      ctx.abilityTimer = OPERATORS.bilge.cooldownSec;
+      ctx.pushHudSnapshot?.();
+    }
     ctx.audio.playExplosion();
+    ctx.spawnExplosion?.(turret.x, turret.y + 0.1, turret.z, 0.82, 'turret');
   }
 }
 
 export function updateTurret(ctx: TurretContext, dt: number): void {
     if (!ctx.activeTurret) return;
+    if (ctx.mode === 'otuken_5v5' && (ctx.roundPhase === 'buy' || ctx.roundPhase === 'end')) return;
     ctx.activeTurret.life -= dt;
     if (ctx.activeTurret.life <= 0 || ctx.activeTurret.hp <= 0) {
       ctx.scene.remove(ctx.activeTurret.root);
       ctx.disposeObject3D(ctx.activeTurret.root);
       ctx.activeTurret = null;
+      if (ctx.abilityState === 'active' && (!ctx.operatorId || ctx.operatorId === 'bilge')) {
+        ctx.abilityState = 'cooldown';
+        ctx.abilityTimer = OPERATORS.bilge.cooldownSec;
+        ctx.pushHudSnapshot?.();
+      }
       return;
     }
 
@@ -118,11 +160,29 @@ export function updateTurret(ctx: TurretContext, dt: number): void {
     // line-of-sight check it shot through walls, which made it a wallhack turret.
     let nearest: EnemyActor | null = null;
     let bestD = 26;
+    const turretY = ctx.activeTurret.y + 0.9;
     for (const e of ctx.enemies) {
       if (!e.alive) continue;
-      const d = Math.hypot(e.x - ctx.activeTurret.x, e.z - ctx.activeTurret.z);
+      const enemyY = e.y + 1.15;
+      const d = Math.hypot(
+        e.x - ctx.activeTurret.x,
+        enemyY - turretY,
+        e.z - ctx.activeTurret.z
+      );
       if (d >= bestD) continue;
-      if (!ctx.hasLineOfSight(ctx.activeTurret.x, ctx.activeTurret.z, e.x, e.z, d)) continue;
+      if (
+        !ctx.hasLineOfSight(
+          ctx.activeTurret.x,
+          ctx.activeTurret.z,
+          e.x,
+          e.z,
+          d,
+          turretY,
+          enemyY
+        )
+      ) {
+        continue;
+      }
       bestD = d;
       nearest = e;
     }
@@ -144,7 +204,7 @@ export function updateTurret(ctx: TurretContext, dt: number): void {
           ctx.yaw,
           ctx.activeTurret.y + 0.9 - (ctx.py + 1.35)
         );
-        ctx.applyDamageToEnemy(nearest, 14, false, 'mpt76x');
+        ctx.applyDamageToEnemy(nearest, 14, false, 'mpt76x', false);
       }
     } else {
       ctx.activeTurret.headPivot.rotation.y += dt * 0.9;

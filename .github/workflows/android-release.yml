@@ -1,0 +1,122 @@
+name: Android Release CI (Vulkan + C++20 Parity)
+
+on:
+  push:
+    branches:
+      - main
+      - "release/*"
+  pull_request:
+    branches:
+      - main
+      - "release/*"
+  workflow_dispatch:
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shared-core-and-web-gates:
+    name: C++20 Parity, Asset Manifest & TypeScript Gates
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Compile & run C++20 shared core golden parity (9 suites)
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror \
+            mobile/shared-core/tests/golden_parity_test.cpp \
+            -o /tmp/sentinels_golden_parity
+          /tmp/sentinels_golden_parity
+
+      - name: Validate asset manifest & Android release configs
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const manifest = JSON.parse(fs.readFileSync("mobile/shared-core/asset_manifest.json", "utf8"));
+            if (manifest.arenas.length !== 4 || manifest.operators.length !== 6) {
+              throw new Error("Expected 4 arenas and 6 operators in asset_manifest.json");
+            }
+            JSON.parse(fs.readFileSync("mobile/android/release/firebase-test-lab-matrix.json", "utf8"));
+            JSON.parse(fs.readFileSync("mobile/android/release/play-store-listing.json", "utf8"));
+          '
+
+      - name: Install dependencies, lint, test & build web core
+        run: |
+          npm ci
+          npm run lint
+          npx tsx --test src/game/*.test.ts src/mobile/*.test.ts src/server/*.test.ts
+          npm run build
+
+  android-aab-build:
+    name: Android Vulkan AAB Build (16 KB Aligned)
+    needs: shared-core-and-web-gates
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check Gradle wrapper & required signing/Firebase secrets
+        id: prereqs
+        env:
+          PLAY_UPLOAD_KEYSTORE_BASE64: ${{ secrets.PLAY_UPLOAD_KEYSTORE_BASE64 }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -f mobile/android/gradlew ] && [ -n "$PLAY_UPLOAD_KEYSTORE_BASE64" ] && [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping signed AAB build: gradlew, PLAY_UPLOAD_KEYSTORE_BASE64, or GOOGLE_SERVICES_JSON_BASE64 not yet configured."
+          fi
+
+      - name: Set up JDK 17
+        if: steps.prereqs.outputs.ready == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK & NDK
+        if: steps.prereqs.outputs.ready == 'true'
+        uses: android-actions/setup-android@v3
+
+      - name: Decode Firebase config and upload keystore
+        if: steps.prereqs.outputs.ready == 'true'
+        env:
+          PLAY_UPLOAD_KEYSTORE_BASE64: ${{ secrets.PLAY_UPLOAD_KEYSTORE_BASE64 }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > mobile/android/app/google-services.json
+          echo "$PLAY_UPLOAD_KEYSTORE_BASE64" | base64 --decode > /tmp/play-upload.keystore
+
+      - name: Build signed release AAB (Target SDK 35, 16 KB page alignment)
+        if: steps.prereqs.outputs.ready == 'true'
+        working-directory: mobile/android
+        env:
+          KEYSTORE_PATH: /tmp/play-upload.keystore
+          KEYSTORE_PASSWORD: ${{ secrets.PLAY_UPLOAD_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.PLAY_UPLOAD_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.PLAY_UPLOAD_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:bundleRelease --stacktrace --no-daemon
+
+      - name: Upload AAB artifact
+        if: steps.prereqs.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sentinels-android-release-aab
+          path: mobile/android/app/build/outputs/bundle/release/*.aab
+          retention-days: 14
+
+      - name: Cleanup sensitive keystore files
+        if: always() && steps.prereqs.outputs.ready == 'true'
+        run: |
+          rm -f /tmp/play-upload.keystore mobile/android/app/google-services.json

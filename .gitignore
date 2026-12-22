@@ -14,3 +14,20 @@ coverage/
 # Stale bun lockfile: npm is the supported install path for this project
 # (`npm install --legacy-peer-deps`), and keeping two lockfiles lets versions drift.
 bun.lock
+
+# Temporary Playwright CLI screenshots/logs
+.playwright-cli/
+
+# Native mobile build outputs & signing/Firebase secrets
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/
+mobile/android/app/google-services.json
+mobile/ios/.build/
+mobile/ios/Sources/GoogleService-Info.plist
+mobile/shared-core/build/
+*.keystore
+*.jks
+*.p12
+*.mobileprovision
+

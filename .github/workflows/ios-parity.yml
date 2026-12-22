@@ -1,0 +1,60 @@
+name: iOS Metal 3 Parity & Release Gate CI
+
+on:
+  push:
+    branches:
+      - main
+      - "release/*"
+  pull_request:
+    branches:
+      - main
+      - "release/*"
+  workflow_dispatch:
+
+concurrency:
+  group: ios-parity-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios-parity-gates:
+    name: C++20 Parity, Metal Shaders & App Store Config Gates
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile & run C++20 shared core golden parity (9 suites)
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror \
+            mobile/shared-core/tests/golden_parity_test.cpp \
+            -o /tmp/sentinels_ios_golden_parity
+          /tmp/sentinels_ios_golden_parity
+
+      - name: Verify iOS Metal 3 VFX, bridge sources, manifests & Xcode Cloud script
+        run: |
+          for file in \
+            mobile/shared-core/asset_manifest.json \
+            mobile/ios/Sources/Shaders/ExplosionVFX.metal \
+            mobile/ios/Sources/SentinelsCoreBridge.h \
+            mobile/ios/Sources/SentinelsCoreBridge.mm \
+            mobile/ios/Sources/MetalSceneRenderer.swift \
+            mobile/ios/Sources/Info.plist \
+            mobile/ios/Sources/PrivacyInfo.xcprivacy \
+            mobile/ios/Sources/Localizable.xcstrings \
+            mobile/ios/release/app-store-release.json \
+            mobile/ios/ci_scripts/ci_post_clone.sh; do
+            test -s "$file" || (echo "Missing or empty required iOS file: $file" && exit 1)
+          done
+          node -e '
+            const fs = require("node:fs");
+            const manifest = JSON.parse(fs.readFileSync("mobile/shared-core/asset_manifest.json", "utf8"));
+            if (manifest.arenas.length !== 4 || manifest.operators.length !== 6) {
+              throw new Error("Expected 4 arenas and 6 operators in asset_manifest.json");
+            }
+            JSON.parse(fs.readFileSync("mobile/ios/Sources/Localizable.xcstrings", "utf8"));
+            const rel = JSON.parse(fs.readFileSync("mobile/ios/release/app-store-release.json", "utf8"));
+            if (rel.odrArenaPacks.length !== 4) {
+              throw new Error("Expected 4 ODR arena packs in app-store-release.json");
+            }
+          '
+          bash -n mobile/ios/ci_scripts/ci_post_clone.sh

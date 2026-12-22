@@ -1,0 +1,42 @@
+{
+  "bundleId": "com.tonyukuk.sentinels",
+  "releaseVersion": "1.0.0",
+  "buildNumber": 10000,
+  "ownerAgent": "IOS-07",
+  "maxInitialIpaMb": 180,
+  "odrArenaPacks": [
+    "arena_silk_citadel",
+    "arena_caspian_rig",
+    "arena_orkhon_valley",
+    "arena_altai_vault"
+  ],
+  "testFlightGates": {
+    "externalBetaTesters": 500,
+    "minCrashFreePercent": 99.7,
+    "maxSustainedPowerWatts": 4.5,
+    "requiresInstrumentsMetalTrace": true
+  },
+  "appReviewCompliance": {
+    "signInWithAppleGuideline48": true,
+    "inAppAccountDeletionGuideline511v": true,
+    "privacyManifestVerified": true,
+    "atsStrictTls13": true,
+    "appAttestEnabled": true,
+    "ageRating": "12+ / 17+ Realistic Tactical Combat",
+    "demoAccountNotes": "Guest-first tactical deployment requires zero login; optional Sign in with Apple / Google Cloud Save and in-app Account Deletion verified under Leaderboard -> Account Controls.",
+    "screenshotSets": ["6.9-inch iPhone", "6.5-inch iPhone", "13-inch iPad Pro"]
+  },
+  "stagedRolloutPercentages": [10, 50, 100],
+  "localizations": {
+    "tr-TR": {
+      "name": "Tonyukuk'un Fedaileri",
+      "subtitle": "3B Neo-Göktürk Taktik FPS",
+      "promotionalText": "4 taktik mod, 6 özel Fedai, 120Hz ProMotion Metal 3 grafikler ve Web-Android-iOS çapraz oyun."
+    },
+    "en-US": {
+      "name": "Sentinels of Tonyukuk",
+      "subtitle": "3D Neo-Göktürk Tactical FPS",
+      "promotionalText": "4 tactical modes, 6 operators, 120Hz ProMotion Metal 3 graphics, and Web-Android-iOS cross-play."
+    }
+  }
+}

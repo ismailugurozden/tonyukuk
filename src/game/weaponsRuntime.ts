@@ -48,7 +48,9 @@ import {
 } from './textures';
 import {
   buildWeaponViewmodel,
+  type WeaponViewmodelRig,
 } from './models';
+import type { WeaponSkinId } from './weaponSkins';
 import {
   type ArenaBuildResult,
 } from './maps';
@@ -139,6 +141,7 @@ export interface WeaponsContext {
   cachedWeaponStats: Map<WeaponId, ComputedWeaponStats>;
   camera: THREE.PerspectiveCamera;
   cameraTrauma: number;
+  drawTimer?: number;
   dynamicChromaticKick: number;
   enemies: EnemyActor[];
   fireCooldown: number;
@@ -159,6 +162,9 @@ export interface WeaponsContext {
   laserOn: boolean;
   loadouts: Record<WeaponId, WeaponLoadout>;
   mats: MaterialLibrary;
+  meleeSlashDuration?: number;
+  meleeSlashTimer?: number;
+  mode?: string;
   mouseAdsHeld: boolean;
   muzzleFlashTimer: number;
   muzzlePointLight: any;
@@ -174,35 +180,47 @@ export interface WeaponsContext {
   reloadDuration: number;
   reloadTimer: number;
   reloading: boolean;
+  roundPhase?: string;
   shotIndexInSpray: number;
   shotsFired: number;
   slideTimer: number;
   sprayResetTimer: number;
-  viewmodelObj: {
-    root: THREE.Group;
-    muzzleFlash: THREE.Mesh;
-    laserBeam: THREE.Mesh | null;
-    boltMesh: THREE.Mesh | null;
-    boltBaseZ: number;
-    chargingHandle: THREE.Mesh | null;
-    chargingBaseZ: number;
-    barrelHeatUniform: { value: number } | null;
-  } | null;
+  viewmodelObj: WeaponViewmodelRig | null;
   vx: number;
   vz: number;
   weaponMount: THREE.Group;
+  weaponSkins?: Partial<Record<WeaponId, WeaponSkinId>>;
   yaw: number;
   ziplineActive: boolean;
 
-  applyDamageToEnemy(     enemy: EnemyActor,     dmg: number,     headshot: boolean,     weaponId: WeaponId   ): void;
+  applyDamageToEnemy(
+    enemy: EnemyActor,
+    dmg: number,
+    headshot: boolean,
+    weaponId: WeaponId,
+    countAsShotHit?: boolean
+  ): void;
   damageDestructibleProp(propId: string, damage: number, hitPoint: THREE.Vector3): void;
   damageHazardBarrel(barrelId: string, damage: number, hitPoint: THREE.Vector3): void;
   disposeObject3D(root: THREE.Object3D): void;
   ejectBrassShell(): void;
   notifyEnemiesOfSound(     soundX: number,     soundZ: number,     kind: SoundStimulusInput['kind']   ): void;
+  getRemoteHostileHitMeshes?(): THREE.Object3D[];
+  onMultiplayerFire?(weaponId: WeaponId): void;
+  onMultiplayerHitClaim?(targetId: string, weaponId: WeaponId, isHeadshot: boolean): void;
   pushHudSnapshot(): void;
   spawnParticles(     x: number,     y: number,     z: number,     count: number,     colorHex: number,     speed?: number,     sizeScale?: number): void;
-  spawnProjectile(     origin: THREE.Vector3,     dir: THREE.Vector3,     speed: number,     damage: number,     headshotMult: number,     fromPlayer: boolean   ): void;
+  spawnProjectile(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    speed: number,
+    damage: number,
+    headshotMult: number,
+    fromPlayer: boolean,
+    weaponId?: WeaponId,
+    remainingWallbangs?: number,
+    countAsShotHit?: boolean
+  ): void;
   spawnTracer(from: THREE.Vector3, to: THREE.Vector3, colorHex?: number): void;
   stampBulletDecal(hit: THREE.Intersection, wallMat?: WallbangMaterial): void;
 }
@@ -223,8 +241,16 @@ export function rebuildViewmodel(ctx: WeaponsContext): void {
       ctx.viewmodelObj = null;
     }
     const wId = getActiveWeaponId(ctx);
-    ctx.viewmodelObj = buildWeaponViewmodel(wId, ctx.loadouts[wId], ctx.mats);
+    const skinId = ctx.weaponSkins?.[wId] ?? 'otuken_steel';
+    ctx.viewmodelObj = buildWeaponViewmodel(wId, ctx.loadouts[wId], ctx.mats, skinId);
     ctx.weaponMount.add(ctx.viewmodelObj.root);
+    const phase = (ctx as { phase?: string }).phase;
+    const camMode = (ctx as { cameraMode?: string }).cameraMode;
+    if (phase === 'title') {
+      ctx.weaponMount.visible = false;
+    } else if (phase === 'playing') {
+      ctx.weaponMount.visible = camMode !== 'tpp';
+    }
   }
 
 export function switchSlot(ctx: WeaponsContext, slot: 1 | 2 | 3): void {
@@ -248,8 +274,15 @@ export function switchSlot(ctx: WeaponsContext, slot: 1 | 2 | 3): void {
     const stashed = ctx.weaponSprayState[incoming];
     ctx.barrelHeat = stashed?.barrelHeat ?? 0;
     ctx.shotIndexInSpray = stashed?.shotIndex ?? 0;
+    if (ctx.drawTimer !== undefined) {
+      ctx.drawTimer = 0.28;
+    }
     rebuildViewmodel(ctx);
-    ctx.audio.playReload();
+    if (typeof ctx.audio.playWeaponDraw === 'function') {
+      ctx.audio.playWeaponDraw();
+    } else {
+      ctx.audio.playReload(0.6);
+    }
     ctx.pushHudSnapshot();
   }
 
@@ -301,6 +334,7 @@ export function startReload(ctx: WeaponsContext): void {
   }
 
 export function tryFireWeapon(ctx: WeaponsContext, isTriggerPull = true): void {
+    if (ctx.mode === 'otuken_5v5' && ctx.roundPhase === 'buy') return;
     if (ctx.fireCooldown > 0 || ctx.reloading || ctx.ziplineActive) return;
     ctx.plateTimer = 0;
     ctx.inspectTimer = 0;
@@ -334,6 +368,9 @@ export function tryFireWeapon(ctx: WeaponsContext, isTriggerPull = true): void {
     ctx.fireCooldown = 60 / (stats.rpm * fmMods.cadenceMult);
     ctx.shotsFired++;
     ctx.recoilKickZ = weapon.isMelee ? -0.14 : 0.085;
+    if (weapon.isMelee && ctx.meleeSlashTimer !== undefined) {
+      ctx.meleeSlashTimer = ctx.meleeSlashDuration ?? 0.34;
+    }
     ctx.muzzleFlashTimer = 0.045;
     ctx.audio.playGunshot(wId, stats.suppressed);
 
@@ -412,12 +449,21 @@ export function tryFireWeapon(ctx: WeaponsContext, isTriggerPull = true): void {
       );
     }
 
+    ctx.onMultiplayerFire?.(wId);
+
     // Raycast from camera center with computed spread (handles multi-pellet shotgun too)
     const enemyHitMeshes: THREE.Object3D[] = [];
     for (const e of ctx.enemies) {
       if (e.alive) {
         enemyHitMeshes.push(e.headMesh, e.bodyMesh);
+        if (e.heavyShieldHitMesh && (e.heavyShieldHp ?? 0) > 0 && !e.heavyShieldBroken) {
+          enemyHitMeshes.push(e.heavyShieldHitMesh);
+        }
       }
+    }
+    const remoteHostileMeshes = ctx.getRemoteHostileHitMeshes?.();
+    if (remoteHostileMeshes && remoteHostileMeshes.length > 0) {
+      for (const m of remoteHostileMeshes) enemyHitMeshes.push(m);
     }
     const worldMeshes = ctx.arena ? ctx.arena.shootableMeshes : [];
 
@@ -432,6 +478,7 @@ export function tryFireWeapon(ctx: WeaponsContext, isTriggerPull = true): void {
     _right.set(camBasis[0], camBasis[1], camBasis[2]).normalize();
     _up.set(camBasis[4], camBasis[5], camBasis[6]).normalize();
 
+    let shotHitRecorded = false;
     for (let p = 0; p < weapon.pellets; p++) {
       const spreadX = (Math.random() - 0.5) * effectiveSpread * 2;
       const spreadY = (Math.random() - 0.5) * effectiveSpread * 2;
@@ -457,17 +504,31 @@ export function tryFireWeapon(ctx: WeaponsContext, isTriggerPull = true): void {
 
       if (enemyHits.length > 0) {
         const hit = enemyHits[0];
+        const remotePlayerId = hit.object.userData.remotePlayerId as string | undefined;
         const enemyId = hit.object.userData.entityId as string;
         const isHead = hit.object.userData.hitPart === 'head';
-        const enemy = ctx.enemies.find((en) => en.id === enemyId);
-
         const blockedByWall = hit.distance > firstWallDist;
-        const canWallbang = blockedByWall && wallMat && wallMat !== 'stone';
+        const canWallbang = !weapon.isMelee && blockedByWall && wallMat && wallMat !== 'stone';
+
+        if (remotePlayerId && (!blockedByWall || canWallbang)) {
+          if (!shotHitRecorded) {
+            ctx.onMultiplayerHitClaim?.(remotePlayerId, wId, isHead);
+            shotHitRecorded = true;
+          }
+          ctx.spawnParticles(hit.point.x, hit.point.y, hit.point.z, isHead ? 14 : 7, isHead ? 0xf59e0b : 0x2dd4bf, 5.5);
+          if (!weapon.isMelee) ctx.spawnTracer(_v2, hit.point, isHead ? 0xf59e0b : 0x2dd4bf);
+          continue;
+        }
+
+        const enemy = ctx.enemies.find((en) => en.id === enemyId);
 
         if (enemy && (!blockedByWall || canWallbang)) {
           if (blockedByWall && worldHits.length > 0) {
+            const barrelId = worldHits[0].object.userData.hazardBarrelId as string | undefined;
             const destId = worldHits[0].object.userData.destructibleId as string | undefined;
-            if (destId) {
+            if (barrelId) {
+              ctx.damageHazardBarrel(barrelId, stats.damage, worldHits[0].point);
+            } else if (destId) {
               ctx.damageDestructibleProp(destId, stats.damage, worldHits[0].point);
             }
           }
@@ -480,9 +541,11 @@ export function tryFireWeapon(ctx: WeaponsContext, isTriggerPull = true): void {
             wallbangThrough: blockedByWall ? wallMat : undefined,
           });
 
+          const countThisHit = !shotHitRecorded;
           if (evalResult.mode === 'hitscan' || hit.distance <= HITSCAN_THRESHOLD_METERS) {
             // Instant 0-35m crisp hitscan
-            ctx.applyDamageToEnemy(enemy, evalResult.effectiveDamage, isHead, wId);
+            ctx.applyDamageToEnemy(enemy, evalResult.effectiveDamage, isHead, wId, countThisHit);
+            shotHitRecorded = true;
             ctx.spawnParticles(hit.point.x, hit.point.y, hit.point.z, isHead ? 14 : 7, isHead ? 0xf59e0b : 0x2dd4bf, 5.5);
             if (!weapon.isMelee) ctx.spawnTracer(_v2, hit.point, isHead ? 0xf59e0b : 0x2dd4bf);
           } else {
@@ -510,8 +573,12 @@ export function tryFireWeapon(ctx: WeaponsContext, isTriggerPull = true): void {
                 projSpeed,
                 baseProjDmg,
                 stats.headshotMult,
-                true
+                true,
+                wId,
+                blockedByWall ? 1 : 0,
+                countThisHit
               );
+              shotHitRecorded = true;
             }
           }
           continue;

@@ -43,6 +43,13 @@ import {
 import {
   computeLaserSpreadMultiplier,
 } from './tacticalEnvironment';
+import { evaluateGrenadeDanger } from './enemyGrenades';
+import {
+  findFinisherCandidate,
+  type FlowState,
+  type RadioCommsState,
+  type StyleMedalSpec,
+} from './actionCombat';
 import type {
   ComputedWeaponStats,
   FireMode,
@@ -57,10 +64,12 @@ import type {
 
 import type {
   ActiveTurret,
+  AllyActor,
   DebrisPiece,
   EnemyActor,
   EngineCallbacks,
 } from './engineTypes';
+import type { BotDifficultyId } from './botDifficulty';
 import {
   _dir,
   _forward,
@@ -130,6 +139,8 @@ export interface HudSnapshotContext {
   activePing: ActivePingState;
   activeSlot: 1 | 2 | 3;
   activeTurret: ActiveTurret | null;
+  adrenalineTimer?: number;
+  allies?: AllyActor[];
   ammoByWeapon: Record<WeaponId, { mag: number; reserve: number }>;
   arena: ArenaBuildResult | null;
   armor: number;
@@ -139,6 +150,7 @@ export interface HudSnapshotContext {
   bombPlanted: boolean;
   bombPlantedByPlayer: boolean;
   bombTimer: any;
+  botDifficulty?: BotDifficultyId;
   breathHold: BreathHoldState;
   callbacks: EngineCallbacks;
   camera: THREE.PerspectiveCamera;
@@ -153,6 +165,7 @@ export interface HudSnapshotContext {
   empPhase: number;
   empSpecRadius: number;
   enemies: EnemyActor[];
+  enemyGrenades?: Array<{ active: boolean; x: number; z: number; fuse: number }>;
   enemyScore: number;
   extractProgress: number;
   flashBlind: number;
@@ -207,12 +220,27 @@ export interface HudSnapshotContext {
   vx: number;
   vz: number;
   yaw: number;
+  py?: number;
+  flowState?: FlowState;
+  activeStyleMedal?: StyleMedalSpec | null;
+  finalKillSlowMoTimer?: number;
+  finisherActive?: boolean;
+  radioComms?: RadioCommsState;
 
   getActiveFireMode(): FireMode;
   getActiveWeaponId(): WeaponId;
   getCurrentCallout(): LocalizationKey;
   getInteractPromptKey(): LocalizationKey | null;
   getWeaponStats(wId: WeaponId): ComputedWeaponStats;
+  hasLineOfSight?(
+    fromX: number,
+    fromZ: number,
+    toX: number,
+    toZ: number,
+    distance: number,
+    fromY?: number,
+    toY?: number
+  ): boolean;
   spawnParticles(     x: number,     y: number,     z: number,     count: number,     colorHex: number,     speed?: number,     sizeScale?: number   ): void;
 }
 
@@ -237,6 +265,12 @@ export function pushHudSnapshot(ctx: HudSnapshotContext): void {
       const revealed = thermal || uavActive || bilgeReveal;
       if (revealed || dist < 24 || e.state === 'firing') {
         blips.push({ x: e.x, z: e.z, type: 'enemy', revealed });
+      }
+    }
+    if (ctx.allies) {
+      for (const a of ctx.allies) {
+        if (!a.alive) continue;
+        blips.push({ x: a.x, z: a.z, type: 'ally' });
       }
     }
     if (ctx.activeTurret) {
@@ -392,6 +426,87 @@ export function pushHudSnapshot(ctx: HudSnapshotContext): void {
       multiKillTimer: ctx.multiKillTimer,
       pingBearingDeg: ctx.activePing.active
         ? computeWorldBearingDeg(ctx.px, ctx.pz, ctx.activePing.x, ctx.activePing.z)
+        : null,
+      adrenalineActive: (ctx.adrenalineTimer ?? 0) > 0,
+      adrenalineTimer: Number((ctx.adrenalineTimer ?? 0).toFixed(1)),
+      grenadeDanger: evaluateGrenadeDanger(
+        ctx.px,
+        ctx.pz,
+        ctx.yaw,
+        ctx.enemyGrenades ?? []
+      ),
+      allies: (ctx.allies ?? []).map((a) => ({
+        id: a.id,
+        callsign: a.callsign,
+        hp: Math.round(a.hp),
+        maxHp: a.maxHp,
+        alive: a.alive,
+      })),
+      botDifficulty: ctx.botDifficulty ?? 'veteran',
+      flowMomentum: Math.round(ctx.flowState?.momentum ?? 0),
+      flowTier: ctx.flowState?.tier ?? 1,
+      reflexFocusReady: Boolean(ctx.flowState?.overdriveReady),
+      reflexFocusActive: Boolean(ctx.flowState?.reflexFocusActive),
+      reflexFocusTimer: Number((ctx.flowState?.reflexFocusTimer ?? 0).toFixed(1)),
+      reflexFocusDuration: ctx.flowState?.reflexFocusDuration ?? 3.6,
+      finisherTarget:
+        ctx.hp > 0 &&
+        !ctx.finisherActive &&
+        !(ctx.mode === 'otuken_5v5' && (ctx.roundPhase === 'buy' || ctx.roundPhase === 'end'))
+          ? (() => {
+              const cand = findFinisherCandidate(
+                { x: ctx.px, y: ctx.py ?? 0, z: ctx.pz, yaw: ctx.yaw },
+                ctx.enemies.map((e) => ({
+                  id: e.id,
+                  callsign: e.callsign,
+                  archetype: e.archetype,
+                  x: e.x,
+                  y: e.y,
+                  z: e.z,
+                  yaw: e.yaw,
+                  hp: e.hp,
+                  maxHp: e.maxHp,
+                  alive: e.alive,
+                  stunTimer: e.stunTimer,
+                  shieldBroken: e.heavyShieldBroken,
+                }))
+              );
+              if (!cand) return null;
+              if (
+                ctx.hasLineOfSight &&
+                !ctx.hasLineOfSight(
+                  ctx.px,
+                  ctx.pz,
+                  cand.targetX,
+                  cand.targetZ,
+                  cand.distance,
+                  (ctx.py ?? 0) + 1.25,
+                  cand.targetY + 1.15
+                )
+              ) {
+                return null;
+              }
+              return {
+                callsign: cand.callsign,
+                distance: Number(cand.distance.toFixed(1)),
+                reason: cand.reason,
+              };
+            })()
+          : null,
+      activeStyleMedal: ctx.activeStyleMedal
+        ? {
+            labelKey: ctx.activeStyleMedal.labelKey,
+            bonusScore: ctx.activeStyleMedal.bonusScore,
+            accent: ctx.activeStyleMedal.accent,
+          }
+        : null,
+      finalKillSlowMo: (ctx.finalKillSlowMoTimer ?? 0) > 0,
+      radioComms: ctx.radioComms?.activeKey
+        ? {
+            speakerKey: ctx.radioComms.speakerKey,
+            lineKey: ctx.radioComms.activeKey,
+            priority: ctx.radioComms.priority,
+          }
         : null,
     });
   }

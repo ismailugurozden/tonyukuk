@@ -54,6 +54,13 @@ import {
   computeInspectPose,
 } from './combatFeedback';
 import {
+  computeCombatantRigPose,
+  computeMechanicalReloadRig,
+  computeMeleeSlashPose,
+} from './rigAnimations';
+import type { OperatorModelRig, WeaponViewmodelRig } from './models';
+import { computeFinisherCameraCurve } from './actionCombat';
+import {
   type BreathHoldState,
 } from './fireControl';
 
@@ -90,8 +97,10 @@ import {
 } from './weaponsRuntime';
 
 export interface MovementContext {
+  adrenalineTimer?: number;
   arena: ArenaBuildResult | null;
   audio: TacticalAudio;
+  baseFov?: number;
   bodycam: BodycamState;
   breathHold: BreathHoldState;
   buyMenuOpen: boolean;
@@ -100,14 +109,21 @@ export interface MovementContext {
   cameraTrauma: number;
   coyoteTimer: number;
   crouchToggle: boolean;
+  drawTimer?: number;
   frameLookDeltaPitch: number;
   frameLookDeltaYaw: number;
   grounded: boolean;
   heldKeys: Set<string>;
+  touchMoveForward?: number;
+  touchMoveRight?: number;
   inspectDuration: number;
   inspectTimer: number;
   isCrouching: boolean;
   jumpBufferTimer: number;
+  loadouts?: Partial<Record<WeaponId, { optic?: string }>>;
+  meleeSlashDuration?: number;
+  meleeSlashTimer?: number;
+  mode?: string;
   mouseAdsHeld: boolean;
   operatorId: OperatorId;
   peekTilt: number;
@@ -116,18 +132,21 @@ export interface MovementContext {
   px: number;
   py: number;
   pz: number;
+  raycaster?: THREE.Raycaster;
   recoilKickZ: number;
   recoilPitch: number;
   recoilYaw: number;
   reloadDuration: number;
   reloadTimer: number;
   reloading: boolean;
+  roundPhase?: string;
   slideCooldown: number;
   slideDirX: number;
   slideDirZ: number;
   slideTimer: number;
   stepDistAcc: number;
   tppAvatar: THREE.Group | null;
+  viewmodelObj?: WeaponViewmodelRig | null;
   vx: number;
   vy: number;
   vz: number;
@@ -138,6 +157,9 @@ export interface MovementContext {
   ziplineFrom: THREE.Vector3;
   ziplineT: number;
   ziplineTo: THREE.Vector3;
+  reflexFocusActive?: boolean;
+  finisherActive?: boolean;
+  finisherProgress?: number;
 
   getActiveWeaponId(): WeaponId;
   getNearInteractable(): InteractablePoint | null;
@@ -186,6 +208,10 @@ export function updatePlayerMovement(ctx: MovementContext, dt: number): void {
         ctx.vy = 0;
         ctx.grounded = true;
       }
+      if (ctx.tppAvatar) {
+        ctx.tppAvatar.position.set(ctx.px, ctx.py, ctx.pz);
+        ctx.tppAvatar.rotation.y = ctx.yaw + Math.PI;
+      }
       return;
     }
 
@@ -210,16 +236,29 @@ export function updatePlayerMovement(ctx: MovementContext, dt: number): void {
     if (weapon.isMelee && ctx.operatorId === 'tomris') {
       targetSpeed *= 1.15; // Tomris Passive: +15% knife sprint speed
     }
+    if ((ctx.adrenalineTimer ?? 0) > 0) {
+      targetSpeed *= 1.12; // Adrenaline kill-surge kinetic speed boost
+    }
     if (isSilentWalk) targetSpeed = 3.0;
     if (ctx.isCrouching) targetSpeed = Math.min(targetSpeed, weapon.moveSpeed * 0.56);
     if (ctx.mouseAdsHeld) targetSpeed *= 0.68;
 
-    let moveForward = (ctx.heldKeys.has('KeyW') ? 1 : 0) - (ctx.heldKeys.has('KeyS') ? 1 : 0);
-    let moveRight = (ctx.heldKeys.has('KeyD') ? 1 : 0) - (ctx.heldKeys.has('KeyA') ? 1 : 0);
+    let moveForward =
+      (ctx.heldKeys.has('KeyW') ? 1 : 0) -
+      (ctx.heldKeys.has('KeyS') ? 1 : 0) +
+      (ctx.touchMoveForward ?? 0);
+    let moveRight =
+      (ctx.heldKeys.has('KeyD') ? 1 : 0) -
+      (ctx.heldKeys.has('KeyA') ? 1 : 0) +
+      (ctx.touchMoveRight ?? 0);
 
-    if (ctx.buyMenuOpen) {
+    const buyPhaseLocked = ctx.mode === 'otuken_5v5' && ctx.roundPhase === 'buy';
+    if (ctx.buyMenuOpen || buyPhaseLocked) {
       moveForward = 0;
       moveRight = 0;
+      if (buyPhaseLocked) {
+        ctx.slideTimer = 0;
+      }
     }
 
     _forward.set(-Math.sin(ctx.yaw), 0, -Math.cos(ctx.yaw));
@@ -235,8 +274,9 @@ export function updatePlayerMovement(ctx: MovementContext, dt: number): void {
       let tvx = 0;
       let tvz = 0;
       if (len > 0) {
-        const nf = moveForward / len;
-        const nr = moveRight / len;
+        const analogScale = Math.min(1, len);
+        const nf = (moveForward / len) * analogScale;
+        const nr = (moveRight / len) * analogScale;
         tvx = (_forward.x * nf + _right.x * nr) * targetSpeed;
         tvz = (_forward.z * nf + _right.z * nr) * targetSpeed;
       }
@@ -245,14 +285,47 @@ export function updatePlayerMovement(ctx: MovementContext, dt: number): void {
       ctx.vz = THREE.MathUtils.damp(ctx.vz, tvz, accel, dt);
     }
 
-    // Coyote time & buffered Jump + Vault/Mantle over 60-210 cm obstacles
+    // Coyote time & buffered Jump + Vault/Mantle over 55-210 cm obstacles
     if (ctx.grounded) {
       ctx.coyoteTimer = 0.11;
     } else {
       ctx.coyoteTimer = Math.max(0, ctx.coyoteTimer - dt);
     }
 
-    if (ctx.jumpBufferTimer > 0 && ctx.coyoteTimer > 0) {
+    const playerRadius = 0.48;
+    // Check vault/mantle BEFORE normal jump so tapping Space right against a vaultable crate
+    // mantles cleanly on the first press instead of jumping and flipping grounded=false first.
+    let vaultedThisFrame = false;
+    if (ctx.grounded && ctx.jumpBufferTimer > 0) {
+      const probeDist = Math.max(0.28, Math.hypot(ctx.vx, ctx.vz) * dt + 0.14);
+      const probeDirX = Math.hypot(ctx.vx, ctx.vz) > 0.25 ? ctx.vx / Math.hypot(ctx.vx, ctx.vz) : _forward.x;
+      const probeDirZ = Math.hypot(ctx.vx, ctx.vz) > 0.25 ? ctx.vz / Math.hypot(ctx.vx, ctx.vz) : _forward.z;
+      const probeX = ctx.px + probeDirX * probeDist;
+      const probeZ = ctx.pz + probeDirZ * probeDist;
+      for (const box of ctx.arena.colliders) {
+        if (box.disabled || !box.vaultable) continue;
+        const coverRise = box.maxY - ctx.py;
+        if (coverRise <= 0.55 || coverRise > 2.1) continue;
+        if (
+          probeX + playerRadius > box.minX &&
+          probeX - playerRadius < box.maxX &&
+          probeZ + playerRadius > box.minZ &&
+          probeZ - playerRadius < box.maxZ
+        ) {
+          ctx.py = Math.max(ctx.py, box.maxY + 0.05);
+          ctx.vy = Math.max(ctx.vy, 3.2);
+          ctx.grounded = false;
+          ctx.coyoteTimer = 0;
+          ctx.jumpBufferTimer = 0;
+          ctx.slideTimer = 0;
+          ctx.crouchToggle = false;
+          vaultedThisFrame = true;
+          break;
+        }
+      }
+    }
+
+    if (!vaultedThisFrame && ctx.jumpBufferTimer > 0 && ctx.coyoteTimer > 0) {
       ctx.vy = 6.2;
       ctx.grounded = false;
       ctx.coyoteTimer = 0;
@@ -265,7 +338,6 @@ export function updatePlayerMovement(ctx: MovementContext, dt: number): void {
     ctx.vy -= 18.5 * dt;
 
     // Horizontal movement with smooth AABB collision & vault/mantle check
-    const playerRadius = 0.48;
     const nextX = THREE.MathUtils.clamp(
       ctx.px + ctx.vx * dt,
       -ctx.arena.arenaBound,
@@ -288,10 +360,7 @@ export function updatePlayerMovement(ctx: MovementContext, dt: number): void {
           candZ + playerRadius > box.minZ &&
           candZ - playerRadius < box.maxZ
         ) {
-          // Vault / mantle over low cover when pressing Space. Two guards were missing:
-          // there was no minimum height (so a 5 cm lip teleported you up) and the check ran
-          // while airborne, so tapping Space mid-jump let you climb an unlimited stack of
-          // vaultable boxes. Mantling now requires being grounded and real cover height.
+          // Vault / mantle over low cover when holding Space while grounded.
           const coverRise = box.maxY - ctx.py;
           if (
             box.vaultable &&
@@ -437,11 +506,29 @@ export function updateCameraRig(ctx: MovementContext, dt: number): void {
     const shakeRoll = (Math.random() - 0.5) * shake * 0.045;
 
     if (ctx.cameraMode === 'tpp') {
-      // Smooth third-person over-shoulder chase camera
+      // Smooth third-person over-shoulder chase camera with wall pull-in collision raycast
       const desiredDist = ctx.mouseAdsHeld ? 2.2 : 3.6;
-      const ox = Math.sin(ctx.yaw) * desiredDist + rightX * 0.55;
-      const oz = Math.cos(ctx.yaw) * desiredDist + rightZ * 0.55;
-      ctx.camera.position.set(ctx.px + ox, ctx.py + 2.15, ctx.pz + oz);
+      let camX = ctx.px + Math.sin(ctx.yaw) * desiredDist + rightX * 0.55;
+      let camY = ctx.py + 2.15;
+      let camZ = ctx.pz + Math.cos(ctx.yaw) * desiredDist + rightZ * 0.55;
+      if (ctx.arena && ctx.raycaster) {
+        _v1.set(ctx.px, ctx.py + 1.55, ctx.pz);
+        _v2.set(camX, camY, camZ);
+        const totalDist = _v1.distanceTo(_v2);
+        if (totalDist > 0.1) {
+          _dir.copy(_v2).sub(_v1).normalize();
+          ctx.raycaster.set(_v1, _dir);
+          ctx.raycaster.far = totalDist;
+          const hits = ctx.raycaster.intersectObjects(ctx.arena.shootableMeshes, false);
+          if (hits.length > 0 && hits[0].distance < totalDist) {
+            const safeDist = Math.max(0.45, hits[0].distance - 0.35);
+            camX = _v1.x + _dir.x * safeDist;
+            camY = _v1.y + _dir.y * safeDist;
+            camZ = _v1.z + _dir.z * safeDist;
+          }
+        }
+      }
+      ctx.camera.position.set(camX, camY, camZ);
     } else {
       ctx.camera.position.set(
         ctx.px + rx,
@@ -455,10 +542,18 @@ export function updateCameraRig(ctx: MovementContext, dt: number): void {
     const fppPitch = ctx.cameraMode === 'fpp' ? camKin.camPitchOffset * breathMult : 0;
     const fppYaw = ctx.cameraMode === 'fpp' ? camKin.camYawOffset * breathMult : 0;
 
+    const finisherCurve = ctx.finisherActive
+      ? computeFinisherCameraCurve(ctx.finisherProgress ?? 0)
+      : null;
+
     ctx.camera.rotation.set(
-      THREE.MathUtils.clamp(ctx.pitch + ctx.recoilPitch + fppPitch + shakePitch, -1.42, 1.42),
+      THREE.MathUtils.clamp(
+        ctx.pitch + ctx.recoilPitch + fppPitch + shakePitch + (finisherCurve?.pitchOffset ?? 0),
+        -1.42,
+        1.42
+      ),
       ctx.yaw + ctx.recoilYaw + fppYaw + shakeYaw,
-      ctx.peekTilt * THREE.MathUtils.degToRad(18) + fppRoll + shakeRoll
+      ctx.peekTilt * THREE.MathUtils.degToRad(18) + fppRoll + shakeRoll + (finisherCurve?.rollRad ?? 0)
     );
 
     // Keep the Web Audio listener locked to the actual ear position/orientation so HRTF
@@ -471,18 +566,50 @@ export function updateCameraRig(ctx: MovementContext, dt: number): void {
       ctx.pitch
     );
 
-    // Dynamic FOV (ADS zoom + Breath-hold micro focus + Slide speed FOV kick)
+    // Dynamic FOV (Player Base FOV + ADS zoom + Breath-hold micro focus + Slide/Adrenaline/Finisher/Focus kick)
+    const hipFov = ctx.baseFov ?? 78;
+    const adrenalineFovKick = (ctx.adrenalineTimer ?? 0) > 0 ? 3.5 : 0;
+    const focusFovOffset = ctx.reflexFocusActive ? -4.0 : 0;
+    const finisherFovBoost = finisherCurve?.fovBoost ?? 0;
     const targetFov = ctx.mouseAdsHeld
       ? Math.max(18, stats.zoomFov - (ctx.breathHold.holding ? 3.5 : 0))
       : ctx.slideTimer > 0
-      ? 84
-      : 75;
+      ? Math.min(108, hipFov + 9)
+      : THREE.MathUtils.clamp(hipFov + adrenalineFovKick + focusFovOffset + finisherFovBoost, 58, 108);
     if (Math.abs(ctx.camera.fov - targetFov) > 0.05) {
       ctx.camera.fov = THREE.MathUtils.damp(ctx.camera.fov, targetFov, 14, dt);
       ctx.camera.updateProjectionMatrix();
     }
 
-    // Viewmodel Unrecord inertia sway, ADS centering, 4-stage tactical reload & armor plate motion
+    // Articulated TPP Player Avatar animation (two-bone legs, crouch, shouldered aim, recoil)
+    if (ctx.tppAvatar && ctx.tppAvatar.visible) {
+      const tppRig = ctx.tppAvatar.userData.rig as OperatorModelRig | undefined;
+      if (tppRig) {
+        const moveBlend = THREE.MathUtils.clamp(horizSpeed / Math.max(1, weapon.moveSpeed), 0, 1.15);
+        const tppPose = computeCombatantRigPose({
+          walkPhase: ctx.walkDist * 2.3,
+          moveBlend,
+          aimBlend: ctx.mouseAdsHeld ? 1.0 : 0.35,
+          crouchBlend: ctx.isCrouching || ctx.slideTimer > 0 ? 1.0 : 0.0,
+          timeSec: performance.now() * 0.001,
+          fireRecoil: THREE.MathUtils.clamp(Math.abs(ctx.recoilKickZ) / 0.085, 0, 1),
+          flinchAmount: 0,
+          flinchPitch: 0,
+          flinchRoll: 0,
+        });
+        tppRig.leftLeg.rotation.x = THREE.MathUtils.damp(tppRig.leftLeg.rotation.x, tppPose.leftHipX, 18, dt);
+        tppRig.rightLeg.rotation.x = THREE.MathUtils.damp(tppRig.rightLeg.rotation.x, tppPose.rightHipX, 18, dt);
+        tppRig.leftShin.rotation.x = THREE.MathUtils.damp(tppRig.leftShin.rotation.x, tppPose.leftKneeX, 18, dt);
+        tppRig.rightShin.rotation.x = THREE.MathUtils.damp(tppRig.rightShin.rotation.x, tppPose.rightKneeX, 18, dt);
+        tppRig.upperBodyPivot.position.y = THREE.MathUtils.damp(tppRig.upperBodyPivot.position.y, 0.78 + tppPose.upperBodyY, 16, dt);
+        tppRig.upperBodyPivot.rotation.set(tppPose.upperBodyPitch, tppPose.upperBodyYaw, tppPose.upperBodyRoll);
+        tppRig.headPivot.rotation.set(tppPose.headPitch, tppPose.headYaw, 0);
+        tppRig.weaponPivot.rotation.set(tppPose.weaponPitch, tppPose.weaponYaw, 0);
+        tppRig.weaponPivot.position.set(0, 0.42 + tppPose.weaponOffsetY, 0.08 + tppPose.weaponOffsetZ);
+      }
+    }
+
+    // Viewmodel Unrecord inertia sway, ADS centering, 4-stage mechanical reload, Kama slash, draw & plate motion
     const reloadProgress =
       ctx.reloading && ctx.reloadDuration > 0
         ? 1 - Math.max(0, ctx.reloadTimer) / ctx.reloadDuration
@@ -491,28 +618,100 @@ export function updateCameraRig(ctx: MovementContext, dt: number): void {
       ? computeReloadPose(reloadProgress)
       : { posX: 0, posY: 0, posZ: 0, rotX: 0, rotY: 0, rotZ: 0 };
 
+    const meleeDur = ctx.meleeSlashDuration ?? 0.34;
+    const meleeProgress =
+      weapon.isMelee && (ctx.meleeSlashTimer ?? 0) > 0 && meleeDur > 0
+        ? 1 - Math.max(0, ctx.meleeSlashTimer ?? 0) / meleeDur
+        : 0;
+    const meleePose =
+      meleeProgress > 0
+        ? computeMeleeSlashPose(meleeProgress)
+        : { posX: 0, posY: 0, posZ: 0, rotX: 0, rotY: 0, rotZ: 0 };
+
+    // Mechanical 4-stage sub-rig articulation (magazine drop/insert + left-hand reach + bolt rack)
+    const vm = ctx.viewmodelObj;
+    if (vm) {
+      const mech = ctx.reloading
+        ? computeMechanicalReloadRig(reloadProgress, wId === 'sarsilmaz9x')
+        : null;
+
+      if (vm.magazineGroup) {
+        if (mech) {
+          vm.magazineGroup.visible = mech.magVisible;
+          vm.magazineGroup.position.set(
+            vm.magazineBasePos.x + mech.magOffsetX,
+            vm.magazineBasePos.y + mech.magOffsetY,
+            vm.magazineBasePos.z + mech.magOffsetZ
+          );
+          vm.magazineGroup.rotation.set(mech.magRotX, 0, mech.magRotZ);
+        } else {
+          vm.magazineGroup.visible = true;
+          vm.magazineGroup.position.lerp(vm.magazineBasePos, Math.min(1, dt * 20));
+          vm.magazineGroup.rotation.x = THREE.MathUtils.damp(vm.magazineGroup.rotation.x, 0, 20, dt);
+          vm.magazineGroup.rotation.z = THREE.MathUtils.damp(vm.magazineGroup.rotation.z, 0, 20, dt);
+        }
+      }
+
+      if (vm.leftHandGroup) {
+        if (mech) {
+          vm.leftHandGroup.position.set(
+            vm.leftHandBasePos.x + mech.leftHandOffsetX,
+            vm.leftHandBasePos.y + mech.leftHandOffsetY,
+            vm.leftHandBasePos.z + mech.leftHandOffsetZ
+          );
+          vm.leftHandGroup.rotation.set(mech.leftHandRotX, 0, mech.leftHandRotZ);
+        } else {
+          vm.leftHandGroup.position.lerp(vm.leftHandBasePos, Math.min(1, dt * 18));
+          vm.leftHandGroup.rotation.x = THREE.MathUtils.damp(vm.leftHandGroup.rotation.x, 0, 18, dt);
+          vm.leftHandGroup.rotation.z = THREE.MathUtils.damp(vm.leftHandGroup.rotation.z, 0, 18, dt);
+        }
+      }
+
+      if (mech && mech.chargingPull > 0.001) {
+        if (vm.chargingHandle) {
+          vm.chargingHandle.position.z = vm.chargingBaseZ + mech.chargingPull * 0.058;
+        }
+        if (vm.boltMesh) {
+          vm.boltMesh.position.z = vm.boltBaseZ + mech.chargingPull * 0.052;
+        }
+      }
+    }
+
+    const drawFrac = Math.max(0, Math.min(1, (ctx.drawTimer ?? 0) / 0.28));
+    const drawEase = drawFrac * drawFrac;
+    const drawPosY = -0.22 * drawEase;
+    const drawPosZ = 0.08 * drawEase;
+    const drawRotX = -0.45 * drawEase;
+    const drawRotZ = 0.24 * drawEase;
+
     const equippingPlate = ctx.plateTimer > 0;
     const inspectPose =
       ctx.inspectTimer > 0 && !ctx.reloading && !ctx.mouseAdsHeld && !equippingPlate
         ? computeInspectPose(1 - ctx.inspectTimer / ctx.inspectDuration)
         : { posX: 0, posY: 0, posZ: 0, rotX: 0, rotY: 0, rotZ: 0 };
 
-    const baseVmX = ctx.mouseAdsHeld && !ctx.reloading ? 0.0 : 0.22;
-    const baseVmY = equippingPlate
-      ? -0.34
-      : ctx.mouseAdsHeld && !ctx.reloading
-      ? -0.145
-      : -0.2;
-    const baseVmZ = (ctx.mouseAdsHeld && !ctx.reloading ? -0.32 : -0.4) + ctx.recoilKickZ;
+    const adsActive = ctx.mouseAdsHeld && !ctx.reloading && !weapon.isMelee && drawFrac < 0.35;
+    const activeOptic = ctx.loadouts?.[wId]?.optic;
+    const adsEyeY =
+      wId === 'bora338' || activeOptic === 'opt_acog'
+        ? -0.079
+        : activeOptic === 'opt_none'
+        ? -0.058
+        : -0.076;
+    const adsEyeZ = activeOptic === 'opt_none' ? -0.26 : -0.22;
 
-    const targetVmX = baseVmX + camKin.vmOffsetX * breathMult + reloadPose.posX + inspectPose.posX;
-    const targetVmY = baseVmY + camKin.vmOffsetY * breathMult + reloadPose.posY + inspectPose.posY;
-    const targetVmZ = baseVmZ + camKin.vmOffsetZ + reloadPose.posZ + inspectPose.posZ;
+    const baseVmX = adsActive ? 0.0 : 0.22;
+    const baseVmY = equippingPlate ? -0.34 : adsActive ? adsEyeY : -0.2;
+    const baseVmZ = (adsActive ? adsEyeZ : -0.4) + (weapon.isMelee ? 0 : ctx.recoilKickZ);
+
+    const targetVmX = baseVmX + camKin.vmOffsetX * breathMult + reloadPose.posX + inspectPose.posX + meleePose.posX;
+    const targetVmY = baseVmY + camKin.vmOffsetY * breathMult + reloadPose.posY + inspectPose.posY + drawPosY + meleePose.posY;
+    const targetVmZ = baseVmZ + camKin.vmOffsetZ + reloadPose.posZ + inspectPose.posZ + drawPosZ + meleePose.posZ;
     const targetRotX = equippingPlate
       ? -0.42
-      : ctx.recoilKickZ * 1.45 + camKin.vmRotX + reloadPose.rotX + inspectPose.rotX;
-    const targetRotY = camKin.vmRotY + reloadPose.rotY + inspectPose.rotY;
-    const targetRotZ = camKin.vmRotZ + reloadPose.rotZ + inspectPose.rotZ;
+      : (weapon.isMelee ? 0 : ctx.recoilKickZ * 1.45) + camKin.vmRotX + reloadPose.rotX + inspectPose.rotX + drawRotX + meleePose.rotX;
+    const targetRotY = camKin.vmRotY + reloadPose.rotY + inspectPose.rotY + meleePose.rotY;
+    const targetRotZ = camKin.vmRotZ + reloadPose.rotZ + inspectPose.rotZ + drawRotZ + meleePose.rotZ;
 
     ctx.weaponMount.position.x = THREE.MathUtils.damp(ctx.weaponMount.position.x, targetVmX, 16, dt);
     ctx.weaponMount.position.y = THREE.MathUtils.damp(ctx.weaponMount.position.y, targetVmY, 16, dt);
@@ -564,9 +763,10 @@ export function collidesPoint(ctx: MovementContext, x: number, z: number, r: num
   }
 
 export function tryStartSlide(ctx: MovementContext): void {
+    const buyPhaseLocked = ctx.mode === 'otuken_5v5' && ctx.roundPhase === 'buy';
     const speed = Math.hypot(ctx.vx, ctx.vz);
     // Moving quickly on ground -> Tactical Slide; slow/stationary -> Crouch toggle (supports Borte 0 dB crouch stealth!)
-    if (!ctx.grounded || speed < 2.2 || ctx.slideTimer > 0 || ctx.slideCooldown > 0) {
+    if (buyPhaseLocked || !ctx.grounded || speed < 2.2 || ctx.slideTimer > 0 || ctx.slideCooldown > 0) {
       if (ctx.slideTimer <= 0) {
         ctx.crouchToggle = !ctx.crouchToggle;
         ctx.isCrouching = ctx.crouchToggle;

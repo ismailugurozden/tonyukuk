@@ -28,6 +28,7 @@ import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { chromaticAberration } from 'three/addons/tsl/display/ChromaticAberrationNode.js';
+import { lensflare } from 'three/addons/tsl/display/LensflareNode.js';
 
 import {
   type ArenaSkyConfig,
@@ -72,6 +73,7 @@ export interface RenderPipelineContext {
   deviceRecoveryAttempts: number;
   disposed: boolean;
   envTexture: THREE.Texture | null;
+  envRenderTarget: THREE.RenderTarget | null;
   frameId: number;
   graphicsSettings: GraphicsSettings;
   isSoftwareGl: boolean;
@@ -80,6 +82,7 @@ export interface RenderPipelineContext {
   ppAoStrength: UniformNode<'float'>;
   ppBloomMix: UniformNode<'float'>;
   ppChromaticStrength: UniformNode<'float'>;
+  ppDesaturation: UniformNode<'float'>;
   ppGrainStrength: UniformNode<'float'>;
   ppGrainTime: UniformNode<'float'>;
   ppVignetteStrength: UniformNode<'float'>;
@@ -136,18 +139,30 @@ export async function initRendererAsync(ctx: RenderPipelineContext, w: number, h
     };
 
     // Build TSL Post-Processing Pipeline (GPU only; software fallback renders directly)
-    initPostProcessing(ctx);
+    try {
+      initPostProcessing(ctx);
+    } catch (err) {
+      console.warn('[SentinelsEngine] TSL post-processing init failed; falling back to direct render:', err);
+      ctx.renderPipeline = null;
+    }
 
     // Bake Dynamic Sky + Ground Hemisphere PMREM Global Illumination for active arena
     if (ctx.currentSkyConfig) {
       ctx.renderer.toneMappingExposure = ctx.currentSkyConfig.exposure;
-      rebuildDynamicSkyEnvironment(ctx, ctx.currentSkyConfig, ctx.currentSunDir);
+      try {
+        rebuildDynamicSkyEnvironment(ctx, ctx.currentSkyConfig, ctx.currentSunDir);
+      } catch (err) {
+        console.warn('[SentinelsEngine] Dynamic sky PMREM bake failed; continuing with direct lights:', err);
+      }
     }
 
-    // Async shader pre-warm on hardware GPU to prevent first-frame compilation stutter
+    // Async shader pre-warm on hardware GPU (time-boxed so slow WebGPU drivers never stall first frame)
     if (!ctx.isSoftwareGl) {
       try {
-        await ctx.renderer.compileAsync(ctx.scene, ctx.camera);
+        await Promise.race([
+          ctx.renderer.compileAsync(ctx.scene, ctx.camera),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 2500)),
+        ]);
       } catch {
         // Non-fatal; shaders compile lazily on first draw
       }
@@ -156,7 +171,12 @@ export async function initRendererAsync(ctx: RenderPipelineContext, w: number, h
     if (ctx.disposed) return;
 
     ctx.lastTimeMs = performance.now();
-    renderFrame(ctx);
+    try {
+      renderFrame(ctx);
+    } catch (err) {
+      console.warn('[SentinelsEngine] Initial WebGPU frame failed; disabling post-processing:', err);
+      ctx.renderPipeline = null;
+    }
     ctx.scheduleNextFrame();
   }
 
@@ -164,7 +184,11 @@ export function handleDeviceLost(ctx: RenderPipelineContext, api: string, messag
     if (ctx.disposed || ctx.deviceLost) return;
     ctx.deviceLost = true;
     ctx.rendererReady = false;
-    cancelAnimationFrame(ctx.frameId);
+    if (ctx.isSoftwareGl) {
+      window.clearTimeout(ctx.frameId);
+    } else {
+      cancelAnimationFrame(ctx.frameId);
+    }
     ctx.deviceRecoveryAttempts++;
     console.warn(`[SentinelsEngine] GPU device lost via ${api}: ${message}`);
 
@@ -213,7 +237,12 @@ export async function recoverFromDeviceLoss(ctx: RenderPipelineContext, attempt:
       ctx.renderer.onDeviceLost = (info) => {
         handleDeviceLost(ctx, info.api, info.message);
       };
-      initPostProcessing(ctx);
+      try {
+        initPostProcessing(ctx);
+      } catch (err) {
+        console.warn('[SentinelsEngine] TSL post-processing recovery failed; falling back to direct render:', err);
+        ctx.renderPipeline = null;
+      }
       if (ctx.currentSkyConfig) {
         ctx.renderer.toneMappingExposure = ctx.currentSkyConfig.exposure;
         rebuildDynamicSkyEnvironment(ctx, ctx.currentSkyConfig, ctx.currentSunDir);
@@ -267,45 +296,96 @@ export function initPostProcessing(ctx: RenderPipelineContext): void {
     const scenePassNormal = scenePass.getTextureNode('normal');
     const scenePassDepth = scenePass.getTextureNode('depth');
 
-    // Screen-space Contact Ambient Occlusion (GTAO)
+    // Screen-space Contact Ambient Occlusion (GTAO — high-precision crevice grounding)
     const aoPass = ao(scenePassDepth, scenePassNormal, ctx.camera);
     aoPass.resolutionScale = 0.5;
-    aoPass.radius.value = 0.65;
-    aoPass.scale.value = 1.1;
-    aoPass.samples.value = 8;
+    aoPass.radius.value = 0.72;
+    aoPass.scale.value = 1.18;
+    aoPass.samples.value = 12;
 
     const aoFactor = mix(float(1.0), aoPass.getTextureNode().r, ctx.ppAoStrength);
     const occludedColor = vec4(scenePassColor.rgb.mul(aoFactor), scenePassColor.a);
 
-    // Subtle cinematic HDR Bloom — fed by the AO-occluded color so emissive/parallax
-    // highlights can no longer bleed through contact shadow creases (the pre-fix chain
-    // bloomed the raw scene color and effectively cancelled out the GTAO darkening).
-    const bloomPass = bloom(occludedColor, 0.22, 0.42, 0.92);
-    const withBloom = occludedColor.add(bloomPass.mul(ctx.ppBloomMix));
+    // Cinematic HDR Bloom — fed by AO-occluded color so highlights never bleed through crevices.
+    const bloomPass = bloom(occludedColor, 0.28, 0.48, 0.85);
+
+    // Subtle 35mm IMAX Horizontal Anamorphic Streak Flare (5-tap wide HDR thresholded stretch on sapphire-turquoise axis)
+    const hdrExtract = (offsetX: number) => {
+      const c = scenePassColor.sample(clamp(screenUV.add(vec2(offsetX, 0.0)), 0.0, 1.0)).rgb;
+      const peak = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      const mask = clamp(peak.sub(0.88), 0.0, 3.0);
+      return c.mul(mask);
+    };
+    const streakCenter = hdrExtract(0.0).mul(0.28);
+    const streakL1 = hdrExtract(-0.045).mul(0.22);
+    const streakR1 = hdrExtract(0.045).mul(0.22);
+    const streakL2 = hdrExtract(-0.11).mul(0.14);
+    const streakR2 = hdrExtract(0.11).mul(0.14);
+    const anamorphicRaw = streakCenter.add(streakL1).add(streakR1).add(streakL2).add(streakR2);
+    const anamorphicStreak = anamorphicRaw.mul(vec3(0.42, 0.78, 1.0)).mul(ctx.ppBloomMix).mul(0.16);
+
+    // Optical Lens Flare Ghosting (restrained cinema ghosts reacting to sun & bright energy cores)
+    const flarePass = lensflare(scenePassColor, {
+      ghostTint: vec3(0.82, 0.92, 1.05),
+      threshold: float(0.88),
+      ghostSamples: float(4),
+      ghostSpacing: float(0.24),
+      ghostAttenuationFactor: float(26),
+      downSampleRatio: 4,
+    });
+    const withBloom = occludedColor
+      .add(bloomPass.mul(ctx.ppBloomMix))
+      .add(vec4(anamorphicStreak, float(0.0)))
+      .add(flarePass.getTextureNode().mul(ctx.ppBloomMix).mul(0.14));
 
     // Optical lens Chromatic Aberration (subtle edge fringe).
     const aberrated = toVec4Node(
       chromaticAberration(withBloom, ctx.ppChromaticStrength, vec2(0.5, 0.5), float(1.0))
     );
 
-    // Restrained optical lens Vignette falloff + pure TSL Bodycam ISO film grain
+    // Restrained optical lens Vignette falloff + pure TSL 35mm emulsion film grain
     const centered = screenUV.sub(0.5);
     const r2 = dot(centered, centered);
-    const vig = clamp(float(1.0).sub(r2.mul(ctx.ppVignetteStrength)), 0.72, 1.0);
+    const vig = clamp(float(1.0).sub(r2.mul(ctx.ppVignetteStrength)), 0.7, 1.0);
 
     // Pure TSL procedural film grain (animated optical sensor micro-texture, zero GLSL)
     const grainSeed = dot(screenUV.add(vec2(ctx.ppGrainTime, ctx.ppGrainTime.mul(0.73))), vec2(12.9898, 78.233));
     const grainNoise = fract(sin(grainSeed).mul(43758.5453)).sub(0.5).mul(ctx.ppGrainStrength);
-    const graded = clamp(aberrated.rgb.mul(vig).add(vec3(grainNoise, grainNoise, grainNoise)), 0.0, 4.0);
+    const rawGraded = clamp(aberrated.rgb.mul(vig).add(vec3(grainNoise, grainNoise, grainNoise)), 0.0, 4.0);
 
-    pipeline.outputNode = vec4(graded, float(1.0));
+    // Pure-TSL 35mm IMAX Filmic Color Grading (zero extra pass):
+    // 1) Cool slate shadows / warm golden-hour key highlights split tone
+    // 2) Subtle 1.12 filmic vibrance boost
+    // 3) Velvety toe + smooth shoulder S-curve midtone contrast preserving HDR headroom
+    const baseLuma = dot(rawGraded, vec3(0.2126, 0.7152, 0.0722));
+    const splitTint = mix(
+      vec3(0.955, 0.985, 1.04),
+      vec3(1.045, 1.008, 0.955),
+      clamp(baseLuma, 0.0, 1.0)
+    );
+    const splitColor = rawGraded.mul(splitTint);
+    const splitLuma = dot(splitColor, vec3(0.2126, 0.7152, 0.0722));
+    const vibrant = clamp(
+      mix(vec3(splitLuma, splitLuma, splitLuma), splitColor, float(1.12)),
+      0.0,
+      4.0
+    );
+    const sdr = clamp(vibrant, 0.0, 1.0);
+    const sCurve = sdr.mul(sdr).mul(vec3(3.0, 3.0, 3.0).sub(sdr.mul(2.0)));
+    const graded = clamp(vibrant.add(sCurve.sub(sdr).mul(0.18)), 0.0, 4.0);
+
+    // Pure TSL Bodycam combat-shock desaturation (Rec.709 luma bleach-bypass, zero extra pass)
+    const luma = dot(graded, vec3(0.2126, 0.7152, 0.0722));
+    const shocked = mix(graded, vec3(luma, luma, luma), ctx.ppDesaturation);
+
+    pipeline.outputNode = vec4(shocked, float(1.0));
     ctx.renderPipeline = pipeline;
   }
 
 export function rebuildDynamicSkyEnvironment(ctx: RenderPipelineContext, sc: ArenaSkyConfig, sunDir: THREE.Vector3): void {
     if (!ctx.rendererReady) return;
     const pmrem = new THREE.PMREMGenerator(ctx.renderer);
-    let nextEnv: THREE.Texture;
+    let nextRT: THREE.RenderTarget;
 
     if (sc.useSky) {
       const envScene = new THREE.Scene();
@@ -338,23 +418,29 @@ export function rebuildDynamicSkyEnvironment(ctx: RenderPipelineContext, sc: Are
       const groundDome = new THREE.Mesh(groundGeo, groundMat);
       envScene.add(groundDome);
 
-      nextEnv = pmrem.fromScene(envScene, 0.04).texture;
+      nextRT = pmrem.fromScene(envScene, 0.025);
       groundGeo.dispose();
       groundMat.dispose();
       envSky.geometry.dispose();
       (envSky.material as THREE.Material).dispose();
     } else {
       const room = new RoomEnvironment();
-      nextEnv = pmrem.fromScene(room, 0.04).texture;
+      nextRT = pmrem.fromScene(room, 0.04);
       room.dispose();
     }
 
     pmrem.dispose();
-    if (ctx.envTexture) {
+    if (ctx.envRenderTarget) {
+      ctx.envRenderTarget.dispose();
+      ctx.envRenderTarget = null;
+      ctx.envTexture = null;
+    } else if (ctx.envTexture) {
       ctx.envTexture.dispose();
+      ctx.envTexture = null;
     }
-    ctx.envTexture = nextEnv;
-    ctx.scene.environment = nextEnv;
+    ctx.envRenderTarget = nextRT;
+    ctx.envTexture = nextRT.texture;
+    ctx.scene.environment = nextRT.texture;
   }
 
 export function renderFrame(ctx: RenderPipelineContext): void {
@@ -366,7 +452,13 @@ export function renderFrame(ctx: RenderPipelineContext): void {
       ctx.renderPipeline &&
       ctx.graphicsSettings.quality !== 'balanced'
     ) {
-      ctx.renderPipeline.render();
+      try {
+        ctx.renderPipeline.render();
+      } catch (err) {
+        console.warn('[SentinelsEngine] Post-processing frame failed; switching to direct render:', err);
+        ctx.renderPipeline = null;
+        ctx.renderer.render(ctx.scene, ctx.camera);
+      }
     } else {
       ctx.renderer.render(ctx.scene, ctx.camera);
     }
@@ -383,7 +475,10 @@ export function afterDraw(ctx: RenderPipelineContext, cb: () => void): void {
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       gl.flush();
       const poll = () => {
-        if (ctx.disposed) return;
+        if (ctx.disposed || ctx.deviceLost) {
+          if (sync) gl.deleteSync(sync);
+          return;
+        }
         const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
         if (state === gl.UNSIGNALED) {
           ctx.frameId = window.setTimeout(poll, 5);
@@ -397,12 +492,12 @@ export function afterDraw(ctx: RenderPipelineContext, cb: () => void): void {
       backend.device.queue
         .onSubmittedWorkDone()
         .then(() => {
-          if (!ctx.disposed) {
+          if (!ctx.disposed && !ctx.deviceLost) {
             ctx.frameId = window.setTimeout(cb, 80);
           }
         })
         .catch(() => {
-          if (!ctx.disposed) {
+          if (!ctx.disposed && !ctx.deviceLost) {
             ctx.frameId = window.setTimeout(cb, 80);
           }
         });

@@ -13,6 +13,7 @@ import {
   type RealisticOceanHandle,
   type VolumetricGodRayHandle,
 } from './models';
+import { applyWorldBoxUVs, createSeededRng } from './mapGeometry';
 
 export interface ColliderBox {
   minX: number;
@@ -92,6 +93,7 @@ export interface SurfaceZone {
 }
 
 export interface ArenaBuildResult {
+  mapId?: MapId;
   group: THREE.Group;
   colliders: ColliderBox[];
   ramps: RampSurface[];
@@ -193,6 +195,152 @@ function createConiferCanopyGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
+/**
+ * Collapses rigid static arena meshes into one merged BufferGeometry per
+ * (material, shadow flags, wallbang, shootable, vertex-attribute signature) bucket.
+ *
+ * Keeps destructibles, interactables, animated wind cloth, InstancedMeshes,
+ * god-ray shafts, ocean water, EMP ring, and dynamic gates untouched so gameplay,
+ * raycast wallbang tags, and local-space TSL shaders behave identically.
+ */
+export function batchStaticArenaMeshes(
+  root: THREE.Group,
+  shootableMeshes: THREE.Object3D[],
+  keepMeshes: ReadonlySet<THREE.Object3D>,
+  keepMaterials: ReadonlySet<THREE.Material>
+): number {
+  root.updateMatrixWorld(true);
+  const shootableSet = new Set<THREE.Object3D>(shootableMeshes);
+
+  interface Bucket {
+    material: THREE.Material;
+    castShadow: boolean;
+    receiveShadow: boolean;
+    isShootable: boolean;
+    wallbang: string;
+    meshes: THREE.Mesh[];
+  }
+  const buckets = new Map<string, Bucket>();
+  const matIds = new Map<THREE.Material, number>();
+  let nextMatId = 1;
+
+  const isUnderKept = (obj: THREE.Object3D): boolean => {
+    let cur: THREE.Object3D | null = obj;
+    while (cur && cur !== root) {
+      if (keepMeshes.has(cur)) return true;
+      cur = cur.parent;
+    }
+    return false;
+  };
+
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh & { isInstancedMesh?: boolean; isSkinnedMesh?: boolean };
+    if (!mesh.isMesh || mesh.isInstancedMesh || mesh.isSkinnedMesh) return;
+    if (isUnderKept(mesh)) return;
+    if (Array.isArray(mesh.material) || !mesh.material) return;
+    if (keepMaterials.has(mesh.material)) return;
+    if (!mesh.geometry || !mesh.geometry.attributes.position) return;
+
+    let matId = matIds.get(mesh.material);
+    if (matId === undefined) {
+      matId = nextMatId++;
+      matIds.set(mesh.material, matId);
+    }
+
+    const isShootable = shootableSet.has(mesh);
+    const wallbang = String((mesh.userData as { wallbang?: string } | undefined)?.wallbang ?? '');
+    const hasColor = Boolean(mesh.geometry.attributes.color);
+    const hasUv = Boolean(mesh.geometry.attributes.uv);
+    const key = `${matId}|${mesh.castShadow ? 1 : 0}|${mesh.receiveShadow ? 1 : 0}|${
+      isShootable ? 1 : 0
+    }|${wallbang}|${hasColor ? 1 : 0}|${hasUv ? 1 : 0}`;
+
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = {
+        material: mesh.material,
+        castShadow: mesh.castShadow,
+        receiveShadow: mesh.receiveShadow,
+        isShootable,
+        wallbang,
+        meshes: [],
+      };
+      buckets.set(key, bucket);
+    }
+    bucket.meshes.push(mesh);
+  });
+
+  let savedDraws = 0;
+  const removedShootables = new Set<THREE.Object3D>();
+  const addedShootables: THREE.Object3D[] = [];
+
+  for (const bucket of buckets.values()) {
+    if (bucket.meshes.length < 2) continue;
+
+    const anyNonIndexed = bucket.meshes.some((m) => m.geometry.index === null);
+    const anyIndexed = bucket.meshes.some((m) => m.geometry.index !== null);
+    const forceNonIndexed = anyNonIndexed && anyIndexed;
+    const keepColor = bucket.meshes.every((m) => Boolean(m.geometry.attributes.color));
+    const keepUv = bucket.meshes.every((m) => Boolean(m.geometry.attributes.uv));
+
+    const geos: THREE.BufferGeometry[] = [];
+    for (const mesh of bucket.meshes) {
+      let g = mesh.geometry.clone();
+      if (forceNonIndexed && g.index) {
+        const nonIdx = g.toNonIndexed();
+        g.dispose();
+        g = nonIdx;
+      }
+      if (!g.attributes.normal) {
+        g.computeVertexNormals();
+      }
+      for (const attrName of Object.keys(g.attributes)) {
+        if (
+          attrName !== 'position' &&
+          attrName !== 'normal' &&
+          !(keepUv && attrName === 'uv') &&
+          !(keepColor && attrName === 'color')
+        ) {
+          g.deleteAttribute(attrName);
+        }
+      }
+      g.applyMatrix4(mesh.matrixWorld);
+      geos.push(g);
+    }
+
+    const merged = mergeGeometries(geos, false);
+    geos.forEach((g) => g.dispose());
+    if (!merged) continue;
+
+    merged.computeBoundingSphere();
+    merged.computeBoundingBox();
+
+    for (const mesh of bucket.meshes) {
+      mesh.parent?.remove(mesh);
+      mesh.geometry.dispose();
+      if (bucket.isShootable) removedShootables.add(mesh);
+    }
+
+    const batched = new THREE.Mesh(merged, bucket.material);
+    batched.castShadow = bucket.castShadow;
+    batched.receiveShadow = bucket.receiveShadow;
+    if (bucket.wallbang) {
+      batched.userData = { wallbang: bucket.wallbang, isWorld: true };
+    }
+    root.add(batched);
+    if (bucket.isShootable) addedShootables.push(batched);
+    savedDraws += bucket.meshes.length - 1;
+  }
+
+  if (removedShootables.size > 0) {
+    const kept = shootableMeshes.filter((m) => !removedShootables.has(m));
+    shootableMeshes.length = 0;
+    shootableMeshes.push(...kept, ...addedShootables);
+  }
+
+  return savedDraws;
+}
+
 export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResult {
   const group = new THREE.Group();
   const godRayGroup = new THREE.Group();
@@ -205,6 +353,29 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
   const shootableMeshes: THREE.Object3D[] = [];
   const interactables: InteractablePoint[] = [];
   const vaultLights: THREE.PointLight[] = [];
+
+  const finalizeStaticBatches = (
+    extraKeepMeshes: Array<THREE.Object3D | null> = [],
+    extraKeepMats: Array<THREE.Material | null> = []
+  ) => {
+    const keepMeshes = new Set<THREE.Object3D>([godRayGroup]);
+    for (const d of destructibles) keepMeshes.add(d.mesh);
+    for (const inter of interactables) {
+      if (inter.mesh) keepMeshes.add(inter.mesh);
+    }
+    for (const m of extraKeepMeshes) {
+      if (m) keepMeshes.add(m);
+    }
+    const keepMaterials = new Set<THREE.Material>([
+      mats.bannerCloth,
+      mats.canopyCloth,
+      mats.waterSurface,
+    ]);
+    for (const mat of extraKeepMats) {
+      if (mat) keepMaterials.add(mat);
+    }
+    batchStaticArenaMeshes(group, shootableMeshes, keepMeshes, keepMaterials);
+  };
 
   let destructibleSeq = 1;
 
@@ -220,7 +391,23 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
     vaultable = false,
     receiveShadow = true
   ) => {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    const geo = new THREE.BoxGeometry(w, h, d);
+    if (
+      mat === mats.sandstoneWall ||
+      mat === mats.darkConcrete ||
+      mat === mats.steelGrating ||
+      mat === mats.containerRust ||
+      mat === mats.containerNavy
+    ) {
+      const tileMeters =
+        mat === mats.steelGrating
+          ? 3.2
+          : mat === mats.containerRust || mat === mats.containerNavy
+            ? 2.8
+            : 3.8;
+      applyWorldBoxUVs(geo, w, h, d, tileMeters);
+    }
+    const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(x, y + h / 2, z);
     mesh.castShadow = h > 0.4;
     mesh.receiveShadow = receiveShadow;
@@ -259,6 +446,13 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
     }
 
     group.add(mesh);
+    if (y === 0 && h > 0.35 && h <= 2.4 && w <= 4.5 && d <= 4.5) {
+      const shadowGeo = new THREE.PlaneGeometry(w * 1.24, d * 1.24);
+      const shadowMesh = new THREE.Mesh(shadowGeo, mats.contactShadow);
+      shadowMesh.rotation.x = -Math.PI / 2;
+      shadowMesh.position.set(x, 0.016, z);
+      group.add(shadowMesh);
+    }
     shootableMeshes.push(mesh);
     colliders.push(collider);
     return mesh;
@@ -359,7 +553,7 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
 
     const uvAttr = archGeo.attributes.uv;
     for (let i = 0; i < uvAttr.count; i++) {
-      uvAttr.setXY(i, uvAttr.getX(i) * 0.2, uvAttr.getY(i) * 0.2);
+      uvAttr.setXY(i, uvAttr.getX(i) * 0.27, uvAttr.getY(i) * 0.27);
     }
 
     const archMesh = new THREE.Mesh(archGeo, mats.sandstoneWall);
@@ -404,18 +598,41 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
     }
 
     const cornice = new THREE.Mesh(
-      new THREE.BoxGeometry(halfOuter * 2 + 0.45, 0.28, archDepth + 0.35),
+      applyWorldBoxUVs(
+        new THREE.BoxGeometry(halfOuter * 2 + 0.45, 0.24, archDepth + 0.35),
+        halfOuter * 2 + 0.45,
+        0.24,
+        archDepth + 0.35,
+        3.2
+      ),
       mats.darkConcrete
     );
-    cornice.position.set(0, topY + 0.12, 0);
+    cornice.position.set(0, topY + 0.1, 0);
     cornice.castShadow = true;
     archGroup.add(cornice);
 
+    // Sculpted chamfered Anatolian Seljuk battlements (replaces blocky Lego merlon cubes)
     const merlonCount = 5;
+    const merlonShape = new THREE.Shape();
+    merlonShape.moveTo(-0.44, 0);
+    merlonShape.lineTo(0.44, 0);
+    merlonShape.lineTo(0.38, 0.42);
+    merlonShape.lineTo(0.18, 0.64);
+    merlonShape.lineTo(-0.18, 0.64);
+    merlonShape.lineTo(-0.38, 0.42);
+    merlonShape.closePath();
+    const merlonGeo = new THREE.ExtrudeGeometry(merlonShape, {
+      depth: 0.48,
+      bevelEnabled: true,
+      bevelThickness: 0.04,
+      bevelSize: 0.035,
+      bevelSegments: 2,
+    });
+    merlonGeo.translate(0, 0, -0.24);
     for (let m = 0; m < merlonCount; m++) {
       const mx = -halfOuter + 0.75 + (m / (merlonCount - 1)) * (halfOuter * 2 - 1.5);
-      const merlon = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.62, 0.55), mats.sandstoneWall);
-      merlon.position.set(mx, topY + 0.52, 0);
+      const merlon = new THREE.Mesh(merlonGeo, mats.sandstoneWall);
+      merlon.position.set(mx, topY + 0.22, 0);
       merlon.castShadow = true;
       archGroup.add(merlon);
     }
@@ -448,10 +665,141 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
         const cloth = new THREE.Mesh(clothGeo, mats.bannerCloth);
         cloth.position.set(bx, by - bannerH / 2 - 0.04, bannerZ);
         archGroup.add(cloth);
+
+        // Warm wrought-iron courtyard lantern sconce mounted on inner archway pier
+        const lanternX = side * (halfInner - 0.22);
+        const lanternY = springY + 0.15;
+        const lanternArm = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.06, 0.06), mats.obsidianMetal);
+        lanternArm.position.set(lanternX + side * 0.14, lanternY + 0.22, archDepth * 0.48);
+        archGroup.add(lanternArm);
+
+        const lanternCap = new THREE.Mesh(
+          new THREE.ConeGeometry(0.16, 0.14, 6),
+          mats.obsidianMetal
+        );
+        lanternCap.position.set(lanternX, lanternY + 0.12, archDepth * 0.48);
+        archGroup.add(lanternCap);
+
+        const lanternGlow = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.1, 0.08, 0.24, 6),
+          mats.warmLanternEmissive
+        );
+        lanternGlow.position.set(lanternX, lanternY - 0.05, archDepth * 0.48);
+        archGroup.add(lanternGlow);
       }
     }
 
     group.add(archGroup);
+  };
+
+  /**
+   * Instanced crossed-card steppe grass & arid scrub tufts (1 draw call per arena).
+   */
+  const addGrassClusterField = (
+    spots: Array<{ x: number; z: number; scale: number }>,
+    snowDusted: boolean
+  ) => {
+    if (spots.length === 0) return;
+    const p1 = new THREE.PlaneGeometry(0.85, 0.62);
+    p1.translate(0, 0.31, 0);
+    const p2 = new THREE.PlaneGeometry(0.85, 0.62);
+    p2.rotateY(Math.PI * 0.5);
+    p2.translate(0, 0.31, 0);
+    const p3 = new THREE.PlaneGeometry(0.75, 0.52);
+    p3.rotateY(Math.PI * 0.25);
+    p3.translate(0, 0.26, 0);
+    const tuftGeo = mergeGeometries([p1, p2, p3], false);
+    p1.dispose();
+    p2.dispose();
+    p3.dispose();
+    if (!tuftGeo) return;
+
+    const inst = new THREE.InstancedMesh(
+      tuftGeo,
+      snowDusted ? mats.steppeGrassSnow : mats.steppeGrass,
+      spots.length
+    );
+    const dummy = new THREE.Object3D();
+    const tint = new THREE.Color();
+    spots.forEach((sp, i) => {
+      dummy.position.set(sp.x, 0, sp.z);
+      dummy.rotation.set(0, (i * 2.39996) % (Math.PI * 2), 0);
+      dummy.scale.set(sp.scale, sp.scale * (0.85 + ((i * 19) % 35) / 100), sp.scale);
+      dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+      const v = 0.84 + ((i * 31) % 30) / 100;
+      tint.setRGB(v, v * 0.98, v * 0.92);
+      inst.setColorAt(i, tint);
+    });
+    inst.instanceMatrix.needsUpdate = true;
+    if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+    inst.computeBoundingSphere();
+    group.add(inst);
+  };
+
+  /**
+   * Instanced low-profile weathered rubble & stone debris tucked along wall bases (1 draw call).
+   */
+  const addRubbleScatter = (
+    spots: Array<{ x: number; z: number; sx: number; sy: number; sz: number; rotY: number }>,
+    mat: THREE.Material
+  ) => {
+    if (spots.length === 0) return;
+    const rockGeo = new THREE.DodecahedronGeometry(0.32, 0);
+    const inst = new THREE.InstancedMesh(rockGeo, mat, spots.length);
+    inst.receiveShadow = true;
+    const dummy = new THREE.Object3D();
+    spots.forEach((sp, i) => {
+      dummy.position.set(sp.x, sp.sy * 0.14, sp.z);
+      dummy.rotation.set((i % 5) * 0.25, sp.rotY, ((i * 3) % 7) * 0.18);
+      dummy.scale.set(sp.sx, sp.sy, sp.sz);
+      dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+    });
+    inst.instanceMatrix.needsUpdate = true;
+    inst.computeBoundingSphere();
+    group.add(inst);
+  };
+
+  /**
+   * Overhead drooping catenary cable with warm hanging courtyard lanterns (batched automatically).
+   */
+  const addHangingLanternLine = (
+    x1: number,
+    y1: number,
+    z1: number,
+    x2: number,
+    y2: number,
+    z2: number,
+    sag: number,
+    lanternCount: number
+  ) => {
+    const mid = new THREE.Vector3((x1 + x2) * 0.5, (y1 + y2) * 0.5 - sag, (z1 + z2) * 0.5);
+    const curve = new THREE.QuadraticBezierCurve3(
+      new THREE.Vector3(x1, y1, z1),
+      mid,
+      new THREE.Vector3(x2, y2, z2)
+    );
+    const cable = new THREE.Mesh(
+      new THREE.TubeGeometry(curve, 14, 0.025, 6, false),
+      mats.obsidianMetal
+    );
+    group.add(cable);
+
+    for (let i = 1; i <= lanternCount; i++) {
+      const t = i / (lanternCount + 1);
+      const pt = curve.getPoint(t);
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.12, 6), mats.obsidianMetal);
+      cap.position.set(pt.x, pt.y - 0.12, pt.z);
+      group.add(cap);
+
+      const globe = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.095, 0.075, 0.24, 6),
+        mats.warmLanternEmissive
+      );
+      globe.position.set(pt.x, pt.y - 0.28, pt.z);
+      group.add(globe);
+    }
   };
 
   /**
@@ -464,8 +812,8 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
     maxHeight: number,
     biome: 'anatolian' | 'altai'
   ) => {
-    const radialSegs = 128;
-    const ringSegs = 12;
+    const radialSegs = 144;
+    const ringSegs = 18;
     const vertsPerRing = radialSegs + 1;
     const vertCount = (ringSegs + 1) * vertsPerRing;
 
@@ -483,15 +831,17 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
     for (let r = 0; r <= ringSegs; r++) {
       const t = r / ringSegs;
       const rad = innerRadius + t * (outerRadius - innerRadius);
-      const envelope = Math.sin(Math.pow(t, 0.78) * Math.PI * 0.92);
+      const envelope = Math.sin(Math.pow(t, 0.82) * Math.PI * 0.94);
 
       for (let a = 0; a <= radialSegs; a++) {
         const angle = (a / radialSegs) * Math.PI * 2;
         const x = Math.cos(angle) * rad;
         const z = Math.sin(angle) * rad;
 
-        const n = ridgedNoise2D(x, z);
-        const y = r === 0 ? -0.35 : Math.max(-0.2, (n * maxHeight * (0.35 + 0.9 * t) - 2.2) * envelope);
+        const nRaw = ridgedNoise2D(x, z);
+        const rolling = 0.5 + 0.35 * Math.sin(angle * 4.0 + t * 2.2) + 0.15 * Math.cos(angle * 9.0 - t * 3.1);
+        const n = Math.pow(Math.max(0, nRaw), 1.12) * 0.72 + rolling * 0.28;
+        const y = r === 0 ? -0.35 : Math.max(-0.2, (n * maxHeight * (0.34 + 0.86 * t) - 2.0) * envelope);
 
         positions[vi * 3] = x;
         positions[vi * 3 + 1] = y;
@@ -597,14 +947,28 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
 
     const bagMatrices: THREE.Matrix4[] = [];
     const dummy = new THREE.Object3D();
+    const bagRng = createSeededRng(Math.abs(Math.round(x * 73 + z * 131 + width * 19)) + 401);
     for (let row = 0; row < 4; row++) {
-      const offset = (row % 2) * 0.25;
+      const offset = (row % 2) * 0.28;
       for (let c = 0; c < cols; c++) {
-        const bx = -width / 2 + 0.36 + c * 0.7 + offset * 0.5;
-        if (Math.abs(bx) > width / 2 + 0.15) continue;
-        dummy.position.set(bx, 0.16 + row * 0.28, row % 2 === 0 ? 0.03 : -0.03);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(1, 0.78, 1.15);
+        const bx = -width / 2 + 0.36 + c * 0.7 + offset * 0.5 + (bagRng() - 0.5) * 0.05;
+        if (Math.abs(bx) > width / 2 + 0.16) continue;
+        // Organic hand-stacked burlap jitter (slight slump, yaw, pitch, and plumpness variation)
+        dummy.position.set(
+          bx,
+          0.155 + row * 0.272 + (bagRng() - 0.5) * 0.022,
+          (row % 2 === 0 ? 0.04 : -0.04) + (bagRng() - 0.5) * 0.055
+        );
+        dummy.rotation.set(
+          (bagRng() - 0.5) * 0.1,
+          (bagRng() - 0.5) * 0.18,
+          (bagRng() - 0.5) * 0.09
+        );
+        dummy.scale.set(
+          0.95 + bagRng() * 0.12,
+          0.74 + bagRng() * 0.1,
+          1.12 + bagRng() * 0.16
+        );
         dummy.updateMatrix();
         bagMatrices.push(dummy.matrix.clone());
       }
@@ -635,6 +999,14 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
       });
     }
     group.add(wall);
+    const bagShadow = new THREE.Mesh(
+      new THREE.PlaneGeometry(width + 0.72, 1.38),
+      mats.contactShadow
+    );
+    bagShadow.rotation.x = -Math.PI / 2;
+    bagShadow.rotation.z = -rotY;
+    bagShadow.position.set(x, 0.016, z);
+    group.add(bagShadow);
 
     const halfW = rotY === 0 ? width / 2 : 0.45;
     const halfD = rotY === 0 ? 0.45 : width / 2;
@@ -681,6 +1053,14 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
     mesh.receiveShadow = true;
     mesh.userData = { wallbang: 'stone', isWorld: true };
     group.add(mesh);
+    const barrierShadow = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.36, length + 0.65),
+      mats.contactShadow
+    );
+    barrierShadow.rotation.x = -Math.PI / 2;
+    barrierShadow.rotation.z = -rotY;
+    barrierShadow.position.set(x, 0.016, z);
+    group.add(barrierShadow);
     shootableMeshes.push(mesh);
 
     const cos = Math.abs(Math.cos(rotY));
@@ -733,22 +1113,56 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
     addBox(-38, 0, 0, 2.2, 5.8, 78, mats.sandstoneWall);
     addBox(38, 0, 0, 2.2, 5.8, 78, mats.sandstoneWall);
 
-    // Corner Fortress Watchtowers
+    // Corner Fortress Watchtowers crowned with Curved Seljuk Stone Domes & Bronze Finials!
     for (const [tx, tz] of [
       [-37.5, -37.5],
       [37.5, -37.5],
       [-37.5, 37.5],
       [37.5, 37.5],
     ]) {
-      const tower = new THREE.Mesh(new THREE.BoxGeometry(6.2, 10.5, 6.2), mats.sandstoneWall);
+      const towerGeo = applyWorldBoxUVs(new THREE.BoxGeometry(6.2, 10.5, 6.2), 6.2, 10.5, 6.2, 3.8);
+      const tower = new THREE.Mesh(towerGeo, mats.sandstoneWall);
       tower.position.set(tx, 5.25, tz);
       tower.castShadow = true;
       tower.receiveShadow = true;
       group.add(tower);
 
-      const cap = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.55, 6.8), mats.darkConcrete);
-      cap.position.set(tx, 10.6, tz);
+      const capGeo = applyWorldBoxUVs(new THREE.BoxGeometry(6.7, 0.48, 6.7), 6.7, 0.48, 6.7, 3.8);
+      const cap = new THREE.Mesh(capGeo, mats.darkConcrete);
+      cap.position.set(tx, 10.55, tz);
       group.add(cap);
+
+      // Octagonal sandstone dome drum + graceful Anatolian cupola + bronze alem spire
+      const drum = new THREE.Mesh(
+        new THREE.CylinderGeometry(2.65, 2.85, 1.25, 8),
+        mats.sandstoneWall
+      );
+      drum.position.set(tx, 11.4, tz);
+      drum.castShadow = true;
+      group.add(drum);
+
+      const dome = new THREE.Mesh(
+        new THREE.SphereGeometry(2.62, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.52),
+        mats.darkConcrete
+      );
+      dome.scale.set(1, 1.12, 1);
+      dome.position.set(tx, 11.95, tz);
+      dome.castShadow = true;
+      group.add(dome);
+
+      const spire = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.05, 0.14, 1.85, 10),
+        mats.brushedBronze
+      );
+      spire.position.set(tx, 15.6, tz);
+      group.add(spire);
+
+      const finialOrb = new THREE.Mesh(
+        new THREE.SphereGeometry(0.24, 12, 10),
+        mats.brushedBronze
+      );
+      finialOrb.position.set(tx, 15.35, tz);
+      group.add(finialOrb);
     }
 
     // Stratified Photogrammetric Anatolian Mountain Ridges + Feathered Pine Groves
@@ -765,16 +1179,138 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
     }
     addPineGrove(citadelPines, false);
 
-    // 3-Lane Stone Courtyard Dividers + Weathered Ground Plinth Moldings
+    // 3-Lane Stone Courtyard Dividers + Rhythmic Buttresses + Cornice Caps + Base Plinths
     addBox(-13, 0, -6, 2.2, 4.5, 22, mats.sandstoneWall);
     addBox(-13, 0, 17, 2.2, 4.5, 14, mats.sandstoneWall);
     addBox(13, 0, -6, 2.2, 4.5, 22, mats.sandstoneWall);
     addBox(13, 0, 17, 2.2, 4.5, 14, mats.sandstoneWall);
 
     for (const lx of [-13, 13]) {
-      const baseMolding = new THREE.Mesh(new THREE.BoxGeometry(2.55, 0.28, 38), mats.darkConcrete);
-      baseMolding.position.set(lx, 0.14, 4);
+      const baseGeo = applyWorldBoxUVs(new THREE.BoxGeometry(2.62, 0.34, 38), 2.62, 0.34, 38, 3.6);
+      const baseMolding = new THREE.Mesh(baseGeo, mats.darkConcrete);
+      baseMolding.position.set(lx, 0.17, 4);
+      baseMolding.receiveShadow = true;
       group.add(baseMolding);
+
+      const corniceGeo = applyWorldBoxUVs(new THREE.BoxGeometry(2.58, 0.28, 38), 2.58, 0.28, 38, 3.6);
+      const topCornice = new THREE.Mesh(corniceGeo, mats.darkConcrete);
+      topCornice.position.set(lx, 4.62, 4);
+      topCornice.castShadow = true;
+      group.add(topCornice);
+
+      // Rhythmic architectural stone pilasters along both courtyard divider walls
+      for (const bz of [-15, -7, 1, 12, 18, 23]) {
+        const pilGeo = applyWorldBoxUVs(new THREE.BoxGeometry(2.95, 4.5, 1.05), 2.95, 4.5, 1.05, 3.8);
+        const pilaster = new THREE.Mesh(pilGeo, mats.sandstoneWall);
+        pilaster.position.set(lx, 2.25, bz);
+        pilaster.castShadow = true;
+        pilaster.receiveShadow = true;
+        group.add(pilaster);
+      }
+    }
+
+    // Stepped stone cornice + buttresses on outer perimeter walls for strong sunlight/shadow rhythm
+    for (const wx of [-24, -12, 0, 12, 24]) {
+      for (const wz of [-36.6, 36.6]) {
+        const butGeo = applyWorldBoxUVs(new THREE.BoxGeometry(1.3, 5.8, 1.1), 1.3, 5.8, 1.1, 3.8);
+        const but = new THREE.Mesh(butGeo, mats.sandstoneWall);
+        but.position.set(wx, 2.9, wz);
+        but.castShadow = true;
+        group.add(but);
+      }
+    }
+
+    // Octagonal Courtyard Medallion Plaza & Stone Curbs (organic Anatolian masonry instead of plain strip)
+    for (const rx of [-5.8, 5.8]) {
+      const curbGeo = applyWorldBoxUVs(new THREE.BoxGeometry(0.55, 0.06, 44), 0.55, 0.06, 44, 3.4);
+      const curb = new THREE.Mesh(curbGeo, mats.darkConcrete);
+      curb.position.set(rx, 0.03, 6);
+      curb.receiveShadow = true;
+      group.add(curb);
+    }
+    const plazaRingGeo = new THREE.CylinderGeometry(4.4, 4.65, 0.05, 8);
+    {
+      const pPos = plazaRingGeo.attributes.position;
+      const pUv = plazaRingGeo.attributes.uv;
+      for (let i = 0; i < pPos.count; i++) {
+        pUv.setXY(i, pPos.getX(i) / 3.4, pPos.getZ(i) / 3.4);
+      }
+      pUv.needsUpdate = true;
+    }
+    const plazaRing = new THREE.Mesh(plazaRingGeo, mats.darkConcrete);
+    plazaRing.position.set(0, 0.025, 20.5);
+    plazaRing.receiveShadow = true;
+    group.add(plazaRing);
+
+    const plazaInnerGeo = new THREE.CylinderGeometry(3.4, 3.4, 0.065, 8);
+    {
+      const iPos = plazaInnerGeo.attributes.position;
+      const iUv = plazaInnerGeo.attributes.uv;
+      for (let i = 0; i < iPos.count; i++) {
+        // sandstoneFloor photo PBR repeats 18x across 82m (~0.22 repeat/m), so divide by 82 for matching masonry scale!
+        iUv.setXY(i, iPos.getX(i) / 82, iPos.getZ(i) / 82);
+      }
+      iUv.needsUpdate = true;
+    }
+    const plazaInner = new THREE.Mesh(plazaInnerGeo, mats.sandstoneFloor);
+    plazaInner.position.set(0, 0.032, 20.5);
+    plazaInner.receiveShadow = true;
+    group.add(plazaInner);
+
+    // Subtle inlaid bronze octagonal rim separating inner flagstone medallion & stone curb
+    const plazaBronzeTrim = new THREE.Mesh(
+      new THREE.RingGeometry(3.38, 3.52, 8),
+      mats.brushedBronze
+    );
+    plazaBronzeTrim.rotation.x = -Math.PI / 2;
+    plazaBronzeTrim.rotation.z = Math.PI / 8;
+    plazaBronzeTrim.position.set(0, 0.068, 20.5);
+    group.add(plazaBronzeTrim);
+
+    // Overhead Caravanserai Catenary Lantern Cables spanning Mid-Courtyard (vertical sightline depth)
+    addHangingLanternLine(-12, 4.75, 19.5, 12, 4.75, 19.5, 0.85, 5);
+    addHangingLanternLine(-12, 4.75, 2.0, 12, 4.75, 2.0, 0.78, 5);
+
+    // Draped Anatolian Bazaar Awning & Timber Posts tucked along east spawn flank (organic silhouette)
+    for (const [px, pz] of [
+      [8.4, 18.8],
+      [8.4, 24.4],
+    ]) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 3.4, 10), mats.woodCrate);
+      post.position.set(px, 1.7, pz);
+      post.castShadow = true;
+      group.add(post);
+    }
+    const flankCanopy = new THREE.Mesh(new THREE.PlaneGeometry(3.8, 6.2, 8, 8), mats.canopyCloth);
+    flankCanopy.rotation.x = Math.PI / 2;
+    flankCanopy.rotation.y = 0.18;
+    flankCanopy.position.set(10.1, 3.55, 21.6);
+    group.add(flankCanopy);
+
+    // Low Wooden Supply Pallets & Ribbed Clay Amphorae tucked cleanly against side courtyard wall plinths
+    for (const [px, pz] of [
+      [-10.9, 21.5],
+      [10.9, 21.5],
+      [-10.9, 5.5],
+      [10.9, 5.5],
+    ]) {
+      const pallet = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.16, 1.3), mats.woodCrate);
+      pallet.position.set(px, 0.08, pz);
+      pallet.castShadow = true;
+      pallet.receiveShadow = true;
+      group.add(pallet);
+
+      const jarPts = [
+        new THREE.Vector2(0.16, 0),
+        new THREE.Vector2(0.27, 0.28),
+        new THREE.Vector2(0.29, 0.56),
+        new THREE.Vector2(0.14, 0.84),
+        new THREE.Vector2(0.17, 0.96),
+      ];
+      const amphora = new THREE.Mesh(new THREE.LatheGeometry(jarPts, 14), mats.sandstoneWall);
+      amphora.position.set(px + (px < 0 ? 0.35 : -0.35), 0.16, pz - 0.32);
+      amphora.castShadow = true;
+      group.add(amphora);
     }
 
     // Real Curved Caravanserai Stone Archways with Wind-Simulated Banners + Monumental Stele
@@ -795,9 +1331,10 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
     });
 
     // Diagonal Volumetric Golden-Hour Sun Light Shafts streaming through the Curved Archways!
-    addGodRayShaft(-1.2, 4.6, 11.2, 1.8, 4.2, 12.5, 0.24, -0.46, 0xffd596, 0.14);
-    addGodRayShaft(-1.4, 4.8, -8.5, 1.9, 4.4, 13.0, 0.24, -0.46, 0xffd596, 0.13);
-    addGodRayShaft(-24.5, 4.2, -16.5, 1.5, 3.6, 11.5, 0.24, -0.46, 0xffd596, 0.12);
+    addGodRayShaft(-1.2, 4.6, 11.2, 1.9, 4.4, 13.0, 0.24, -0.46, 0xffd088, 0.22);
+    addGodRayShaft(-1.4, 4.8, -8.5, 2.0, 4.6, 13.5, 0.24, -0.46, 0xffc97a, 0.20);
+    addGodRayShaft(-24.5, 4.2, -16.5, 1.6, 3.8, 12.0, 0.24, -0.46, 0xffd088, 0.16);
+    addGodRayShaft(1.6, 4.4, 2.5, 1.4, 3.2, 11.5, 0.22, -0.48, 0xffe2a8, 0.14);
 
     // Mid Tactical Cover: Sandbags + Destructible Military Timber Crates + Concrete Barriers
     addSandbagWall(-5.4, 14, 2.8, 0);
@@ -806,6 +1343,72 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
     addBox(4.8, 0, -14, 2.1, 1.25, 1.55, mats.woodCrate, 'wood', true);
     addJerseyBarrier(-7.2, 2.5, 3.2, Math.PI / 2);
     addJerseyBarrier(7.2, 2.5, 3.2, Math.PI / 2);
+
+    // Instanced Dry Anatolian Steppe Grass Tufts & Sandstone Rubble along Wall Plinths (2 draw calls)
+    {
+      const rng = createSeededRng(1071);
+      const grassSpots: Array<{ x: number; z: number; scale: number }> = [];
+      const rubbleSpots: Array<{
+        x: number;
+        z: number;
+        sx: number;
+        sy: number;
+        sz: number;
+        rotY: number;
+      }> = [];
+      // Along inner courtyard divider bases & spawn flanks
+      for (let i = 0; i < 36; i++) {
+        const side = i % 2 === 0 ? -1 : 1;
+        const gz = -22 + rng() * 52;
+        const gx = side * (11.2 + rng() * 0.9);
+        grassSpots.push({ x: gx, z: gz, scale: 0.72 + rng() * 0.52 });
+        if (i % 2 === 0) {
+          rubbleSpots.push({
+            x: side * (11.35 + rng() * 0.65),
+            z: gz + (rng() - 0.5) * 1.4,
+            sx: 0.65 + rng() * 0.95,
+            sy: 0.35 + rng() * 0.45,
+            sz: 0.65 + rng() * 0.9,
+            rotY: rng() * Math.PI * 2,
+          });
+        }
+      }
+      // Around archway piers, sandbags, and outer flanks
+      const anchorClusters: Array<[number, number]> = [
+        [-6.4, 14.5],
+        [6.4, 14.5],
+        [-5.2, 10.6],
+        [5.2, 10.6],
+        [-5.2, -9.4],
+        [5.2, -9.4],
+        [-31, -20],
+        [-21, -24],
+        [29, -14],
+        [-26, 5],
+        [26, 5],
+        [-10, 28],
+        [10, 28],
+      ];
+      for (const [ax, az] of anchorClusters) {
+        for (let k = 0; k < 2; k++) {
+          grassSpots.push({
+            x: ax + (rng() - 0.5) * 2.2,
+            z: az + (rng() - 0.5) * 2.2,
+            scale: 0.65 + rng() * 0.55,
+          });
+          rubbleSpots.push({
+            x: ax + (rng() - 0.5) * 2.4,
+            z: az + (rng() - 0.5) * 2.4,
+            sx: 0.55 + rng() * 0.85,
+            sy: 0.3 + rng() * 0.42,
+            sz: 0.55 + rng() * 0.85,
+            rotY: rng() * Math.PI * 2,
+          });
+        }
+      }
+      addGrassClusterField(grassSpots, false);
+      addRubbleScatter(rubbleSpots, mats.rockBoulder);
+    }
 
     // SITE A: Caravanserai Courtyard with Timber Pergola + Rippling Wind Bazaar Canopy
     addObjectivePad(-26, 0, -18, mats.bronzeEmissive);
@@ -856,6 +1459,8 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
       radius: 3.4,
     });
 
+    finalizeStaticBatches();
+
     return {
       group,
       colliders,
@@ -873,23 +1478,23 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
       ],
       interactables,
       surfaceMaterial: 'stone',
-      skyColor: 0x9fb8cf,
-      fogColor: 0xbfa98e,
-      fogDensity: 0.0044,
+      skyColor: 0x7da4cf,
+      fogColor: 0xd1b38f,
+      fogDensity: 0.0052,
       skyConfig: {
         useSky: true,
-        elevation: 15,
-        azimuth: 112,
-        turbidity: 4.8,
-        rayleigh: 2.15,
-        mieCoefficient: 0.0045,
-        mieDirectionalG: 0.82,
-        sunColor: 0xffd59e,
-        sunIntensity: 2.15,
-        hemiSkyColor: 0x78a9db,
-        hemiGroundColor: 0x5c4732,
+        elevation: 18,
+        azimuth: 132,
+        turbidity: 3.4,
+        rayleigh: 2.35,
+        mieCoefficient: 0.0046,
+        mieDirectionalG: 0.84,
+        sunColor: 0xffd296,
+        sunIntensity: 2.35,
+        hemiSkyColor: 0x67a0de,
+        hemiGroundColor: 0x6d5034,
         hemiIntensity: 0.62,
-        exposure: 0.8,
+        exposure: 0.88,
       },
       calloutZones: [
         { nameKey: 'CALLOUT_SITE_A', x: -26, z: -18, r: 16 },
@@ -920,17 +1525,36 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
     sea.position.y = -4.2;
     group.add(sea);
 
-    const mainDeck = new THREE.Mesh(new THREE.BoxGeometry(68, 1.2, 68), mats.steelGrating);
+    const mainDeckGeo = applyWorldBoxUVs(new THREE.BoxGeometry(68, 1.2, 68), 68, 1.2, 68, 3.4);
+    const mainDeck = new THREE.Mesh(mainDeckGeo, mats.steelGrating);
     mainDeck.position.y = -0.6;
     mainDeck.receiveShadow = true;
     group.add(mainDeck);
 
+    // Offshore Corner Floodlight Masts & Deck Safety Conduit Pipes
     for (const px of [-30, 30]) {
       for (const pz of [-30, 30]) {
         const pylon = new THREE.Mesh(new THREE.CylinderGeometry(2.3, 2.7, 18, 16), mats.darkConcrete);
         pylon.position.set(px, -3, pz);
         group.add(pylon);
+
+        const lightMast = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.2, 8.2, 8), mats.obsidianMetal);
+        lightMast.position.set(px * 1.04, 4.1, pz * 1.04);
+        group.add(lightMast);
+
+        const lampHead = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.32, 0.38), mats.warmLanternEmissive);
+        lampHead.position.set(px * 1.02, 8.15, pz * 1.02);
+        group.add(lampHead);
       }
+    }
+    for (const side of [-1, 1]) {
+      const deckPipe = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.18, 0.18, 60, 10),
+        mats.brushedBronze
+      );
+      deckPipe.rotation.x = Math.PI / 2;
+      deckPipe.position.set(side * 32.1, 0.24, 0);
+      group.add(deckPipe);
     }
 
     addBox(0, 0, -33.5, 67, 1.25, 0.7, mats.obsidianMetal, 'metal', false);
@@ -983,7 +1607,7 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
     // Diagonal Maritime Sunbeams grazing the Derrick Tower
     addGodRayShaft(-4.5, 7.2, 3.5, 2.2, 5.2, 16.5, -0.35, 0.38, 0xffd2a0, 0.11);
 
-    // Realistic Weathered Offshore Shipping Containers
+    // Detailed ISO Intermodal Offshore Shipping Containers (corner castings + vertical door locking rods)
     const addShippingContainer = (x: number, z: number, w: number, d: number, mat: THREE.Material) => {
       addBox(x, 0, z, w, 2.7, d, mat, 'metal', false);
       const topRail = new THREE.Mesh(new THREE.BoxGeometry(w + 0.08, 0.16, d + 0.08), mats.obsidianMetal);
@@ -992,6 +1616,31 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
       const botRail = new THREE.Mesh(new THREE.BoxGeometry(w + 0.08, 0.14, d + 0.08), mats.obsidianMetal);
       botRail.position.set(x, 0.07, z);
       group.add(botRail);
+
+      // Heavy steel ISO corner posts & corner casting blocks
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          const post = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.72, 0.18), mats.obsidianMetal);
+          post.position.set(x + sx * (w * 0.5), 1.36, z + sz * (d * 0.5));
+          group.add(post);
+        }
+      }
+      // Twin vertical galvanized steel door locking bars on cargo end-faces
+      const wideOnX = w > d;
+      for (const endSign of [-1, 1]) {
+        for (const barOff of [-0.36, 0.36]) {
+          const rod = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.028, 0.028, 2.38, 8),
+            mats.gunBarrel
+          );
+          if (wideOnX) {
+            rod.position.set(x + endSign * (w * 0.5 + 0.045), 1.36, z + barOff);
+          } else {
+            rod.position.set(x + barOff, 1.36, z + endSign * (d * 0.5 + 0.045));
+          }
+          group.add(rod);
+        }
+      }
     };
 
     addShippingContainer(-16, 12, 6.5, 2.6, mats.containerRust);
@@ -1002,6 +1651,75 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
     addBox(7, 0, -16, 2.2, 1.25, 1.5, mats.woodCrate, 'wood', true);
     addJerseyBarrier(-12, 0, 3.4, Math.PI / 2);
     addJerseyBarrier(12, 0, 3.4, Math.PI / 2);
+
+    // Pressurized Horizontal Offshore Fuel Storage Tanks on Steel Cradles + Deck Helipad Marking
+    for (const [tx, tz, rotY] of [
+      [-28, -26, 0],
+      [28, 26, Math.PI],
+    ]) {
+      const tank = new THREE.Mesh(
+        new THREE.CapsuleGeometry(1.05, 3.6, 8, 18),
+        mats.gunFde
+      );
+      tank.rotation.z = Math.PI / 2;
+      tank.rotation.y = rotY;
+      tank.position.set(tx, 1.38, tz);
+      tank.castShadow = true;
+      tank.receiveShadow = true;
+      group.add(tank);
+
+      for (const sx of [-1.4, 1.4]) {
+        const cradle = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.85, 2.15), mats.obsidianMetal);
+        cradle.position.set(tx + sx, 0.42, tz);
+        group.add(cradle);
+      }
+      const valve = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.035, 8, 16), mats.crimsonEmissive);
+      valve.rotation.x = Math.PI / 2;
+      valve.position.set(tx, 2.52, tz);
+      group.add(valve);
+    }
+
+    // Offshore Deck Helipad Circle Marking in South Approach Courtyard
+    const heliRing = new THREE.Mesh(new THREE.RingGeometry(4.4, 4.78, 36), mats.brushedBronze);
+    heliRing.rotation.x = -Math.PI / 2;
+    heliRing.position.set(0, 0.025, 20);
+    group.add(heliRing);
+
+    // Angled Offshore Industrial Crane Boom on NW Rig Pylon (distinctive non-boxy skyline!)
+    const craneBase = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.35, 3.2, 14), mats.containerRust);
+    craneBase.position.set(-29, 1.6, -29);
+    group.add(craneBase);
+    const craneBoom = new THREE.Group();
+    craneBoom.position.set(-29, 3.2, -29);
+    craneBoom.rotation.y = -Math.PI * 0.28;
+    craneBoom.rotation.x = -0.46;
+    for (const [bx, by] of [
+      [-0.45, -0.45],
+      [0.45, -0.45],
+      [-0.45, 0.45],
+      [0.45, 0.45],
+    ]) {
+      const chord = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.085, 18.5, 8), mats.brushedBronze);
+      chord.rotation.x = Math.PI / 2;
+      chord.position.set(bx, by, 9.2);
+      craneBoom.add(chord);
+    }
+    // Lattice cross-brace collars tying the 4 crane chords into a real offshore truss
+    for (let zc = 1.6; zc <= 17.6; zc += 2.2) {
+      const hBarT = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.06, 0.06), mats.obsidianMetal);
+      hBarT.position.set(0, 0.45, zc);
+      craneBoom.add(hBarT);
+      const hBarB = hBarT.clone();
+      hBarB.position.y = -0.45;
+      craneBoom.add(hBarB);
+      const vBarL = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.96, 0.06), mats.obsidianMetal);
+      vBarL.position.set(-0.45, 0, zc);
+      craneBoom.add(vBarL);
+      const vBarR = vBarL.clone();
+      vBarR.position.x = 0.45;
+      craneBoom.add(vBarR);
+    }
+    group.add(craneBoom);
 
     const zipA = { x: -24, y: 0, z: 22 };
     const zipB = { x: 24, y: 0, z: -22 };
@@ -1083,12 +1801,25 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
         'metal',
         true
       );
-      const outerRail = new THREE.Mesh(
-        new THREE.BoxGeometry(0.12, 0.95, catwalkLen),
-        mats.brushedBronze
-      );
-      outerRail.position.set(cx + side * (catwalkW * 0.5 - 0.08), catwalkH + 0.48, 0);
-      group.add(outerRail);
+      // Open Tubular Industrial Steel Catwalk Guardrails (replaces solid bronze wall slab!)
+      const railX = cx + side * (catwalkW * 0.5 - 0.08);
+      for (const railH of [0.5, 0.96]) {
+        const pipe = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.035, 0.035, catwalkLen, 8),
+          mats.brushedBronze
+        );
+        pipe.rotation.x = Math.PI / 2;
+        pipe.position.set(railX, catwalkH + railH, 0);
+        group.add(pipe);
+      }
+      for (let st = -8.5; st <= 8.51; st += 2.83) {
+        const stanchion = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.032, 0.036, 1.0, 8),
+          mats.obsidianMetal
+        );
+        stanchion.position.set(railX, catwalkH + 0.5, st);
+        group.add(stanchion);
+      }
 
       // Destructible cover crate on the elevated deck
       addBox(cx - side * 0.4, catwalkH, side * -4.2, 1.5, 1.15, 1.5, mats.woodCrate, 'wood', true);
@@ -1134,6 +1865,8 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
       });
     }
 
+    finalizeStaticBatches([], [oceanMat.material]);
+
     return {
       group,
       colliders,
@@ -1163,12 +1896,12 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
         rayleigh: 2.1,
         mieCoefficient: 0.0055,
         mieDirectionalG: 0.82,
-        sunColor: 0xffd8ab,
-        sunIntensity: 2.15,
+        sunColor: 0xffe0b8,
+        sunIntensity: 2.45,
         hemiSkyColor: 0x8cb8db,
-        hemiGroundColor: 0x2a4559,
-        hemiIntensity: 0.84,
-        exposure: 0.88,
+        hemiGroundColor: 0x355066,
+        hemiIntensity: 0.86,
+        exposure: 0.95,
       },
       calloutZones: [{ nameKey: 'MAP_CASPIAN_RIG_NAME', x: 0, z: 0, r: 40 }],
       empRingMesh: null,
@@ -1257,8 +1990,37 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
       material: 'water',
     });
 
-    // Altai Radar Outpost with True Parabolic LatheGeometry Satellite Dish + Feed Horn!
+    // Altai Radar Outpost Bunker (cantilevered concrete overhang + blast door + generator cylinder)
     addBox(-28, 0, -10, 7.2, 4.6, 7.2, mats.darkConcrete, 'stone', false);
+    const roofOverhang = new THREE.Mesh(
+      applyWorldBoxUVs(new THREE.BoxGeometry(8.2, 0.44, 8.2), 8.2, 0.44, 8.2, 3.4),
+      mats.obsidianMetal
+    );
+    roofOverhang.position.set(-28, 4.72, -10);
+    roofOverhang.castShadow = true;
+    group.add(roofOverhang);
+
+    // Armored blast door frame & warning beacon on east bunker facade
+    const blastFrame = new THREE.Mesh(new THREE.BoxGeometry(0.28, 2.55, 1.75), mats.obsidianMetal);
+    blastFrame.position.set(-24.3, 1.28, -10);
+    group.add(blastFrame);
+    const blastLight = new THREE.Mesh(
+      new THREE.SphereGeometry(0.14, 10, 8),
+      mats.bronzeEmissive
+    );
+    blastLight.position.set(-24.12, 2.75, -10);
+    group.add(blastLight);
+
+    // Cylindrical diesel backup generator unit + vertical exhaust stack beside radar outpost
+    const genTank = new THREE.Mesh(new THREE.CapsuleGeometry(0.68, 1.85, 8, 14), mats.containerNavy);
+    genTank.rotation.x = Math.PI / 2;
+    genTank.position.set(-28, 0.82, -5.4);
+    genTank.castShadow = true;
+    group.add(genTank);
+    const genStack = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 2.9, 10), mats.gunBarrel);
+    genStack.position.set(-28.7, 2.1, -5.6);
+    group.add(genStack);
+
     const radarMast = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.62, 8.2, 12), mats.obsidianMetal);
     radarMast.position.set(-28, 8.6, -10);
     group.add(radarMast);
@@ -1364,7 +2126,7 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
       [0, 18],
     ];
     crateCoords.forEach(([cx, cz], idx) => {
-      const box = addBox(cx, 0, cz, 1.6, 1.15, 1.6, mats.woodCrate, 'wood', true);
+      addBox(cx, 0, cz, 1.6, 1.15, 1.6, mats.woodCrate, 'wood', true);
       const beaconStrip = new THREE.Mesh(
         new THREE.BoxGeometry(1.66, 0.12, 1.66),
         idx % 2 === 0 ? mats.bronzeEmissive : mats.turquoiseEmissive
@@ -1378,7 +2140,7 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
         y: 0,
         z: cz,
         radius: 2.8,
-        mesh: box,
+        mesh: beaconStrip,
       });
     });
 
@@ -1414,6 +2176,69 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
       });
     }
 
+    // Sloped Trapezoidal Reinforced Concrete Dam Buttress Piers + Crest Safety Railing
+    const pierShape = new THREE.Shape();
+    pierShape.moveTo(0, 0);
+    pierShape.lineTo(3.2, 0);
+    pierShape.lineTo(0.95, 9.4);
+    pierShape.lineTo(0, 9.4);
+    pierShape.closePath();
+    const pierGeo = new THREE.ExtrudeGeometry(pierShape, {
+      depth: 1.45,
+      bevelEnabled: true,
+      bevelThickness: 0.08,
+      bevelSize: 0.06,
+      bevelSegments: 2,
+    });
+    pierGeo.rotateY(-Math.PI / 2);
+    pierGeo.translate(0.725, 0, 0);
+    for (const dx of [-24, -14, 14, 24]) {
+      const rib = new THREE.Mesh(pierGeo, mats.darkConcrete);
+      rib.position.set(dx, 0, -41.7);
+      rib.castShadow = true;
+      rib.receiveShadow = true;
+      group.add(rib);
+    }
+    const damCrestRail = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.045, 0.045, 56, 8),
+      mats.gunBarrel
+    );
+    damCrestRail.rotation.z = Math.PI / 2;
+    damCrestRail.position.set(0, 10.25, -41.9);
+    group.add(damCrestRail);
+    {
+      const rng = createSeededRng(2038);
+      const alpineGrass: Array<{ x: number; z: number; scale: number }> = [];
+      const alpineScree: Array<{
+        x: number;
+        z: number;
+        sx: number;
+        sy: number;
+        sz: number;
+        rotY: number;
+      }> = [];
+      for (let i = 0; i < 68; i++) {
+        const ang = rng() * Math.PI * 2;
+        const rad = 8 + rng() * 34;
+        const gx = Math.cos(ang) * rad;
+        const gz = Math.sin(ang) * rad;
+        if (gz < -22 && Math.abs(gx) < 28) continue; // keep out of dam reservoir water
+        alpineGrass.push({ x: gx, z: gz, scale: 0.72 + rng() * 0.62 });
+        if (i % 2 === 0) {
+          alpineScree.push({
+            x: gx + (rng() - 0.5) * 2.2,
+            z: gz + (rng() - 0.5) * 2.2,
+            sx: 0.55 + rng() * 1.0,
+            sy: 0.28 + rng() * 0.44,
+            sz: 0.55 + rng() * 1.0,
+            rotY: rng() * Math.PI * 2,
+          });
+        }
+      }
+      addGrassClusterField(alpineGrass, true);
+      addRubbleScatter(alpineScree, mats.rockBoulder);
+    }
+
     const empRingMat = createEmpRingMaterial();
     const empRingMesh = new THREE.Mesh(
       new THREE.CylinderGeometry(1, 1, 28, 48, 1, true),
@@ -1422,6 +2247,8 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
     empRingMesh.position.set(0, 14, 0);
     empRingMesh.scale.set(56, 1, 56);
     group.add(empRingMesh);
+
+    finalizeStaticBatches([damGateMesh, empRingMesh], [oceanMat.material, empRingMat.material]);
 
     return {
       group,
@@ -1454,11 +2281,11 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
         mieCoefficient: 0.004,
         mieDirectionalG: 0.78,
         sunColor: 0xfff0d8,
-        sunIntensity: 2.05,
+        sunIntensity: 2.35,
         hemiSkyColor: 0x8fbce6,
-        hemiGroundColor: 0x53606b,
-        hemiIntensity: 0.66,
-        exposure: 0.82,
+        hemiGroundColor: 0x5c6a76,
+        hemiIntensity: 0.72,
+        exposure: 0.9,
       },
       calloutZones: [
         { nameKey: 'CALLOUT_DAM', x: 0, z: -38, r: 18 },
@@ -1482,20 +2309,48 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
   // =========================================================================
   // 4. ALTAY SIĞINAĞI (ALTAI VAULT — UNDERGROUND REINFORCED BUNKER)
   // =========================================================================
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(76, 76), mats.darkConcrete);
+  const floorGeo = new THREE.PlaneGeometry(76, 76);
+  const fUv = floorGeo.attributes.uv;
+  for (let i = 0; i < fUv.count; i++) {
+    fUv.setXY(i, fUv.getX(i) * 18, fUv.getY(i) * 18);
+  }
+  const floor = new THREE.Mesh(floorGeo, mats.darkConcrete);
   floor.rotation.x = -Math.PI / 2;
   floor.receiveShadow = true;
   group.add(floor);
 
-  const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(76, 76), mats.darkConcrete);
+  const ceilingGeo = new THREE.PlaneGeometry(76, 76);
+  const cUv = ceilingGeo.attributes.uv;
+  for (let i = 0; i < cUv.count; i++) {
+    cUv.setXY(i, cUv.getX(i) * 16, cUv.getY(i) * 16);
+  }
+  const ceiling = new THREE.Mesh(ceilingGeo, mats.darkConcrete);
   ceiling.rotation.x = Math.PI / 2;
   ceiling.position.y = 8.4;
   group.add(ceiling);
+
+  // Recessed steel cable trench grates running down central bunker spine
+  for (const tx of [-4.2, 4.2]) {
+    const grateGeo = applyWorldBoxUVs(new THREE.BoxGeometry(1.1, 0.04, 54), 1.1, 0.04, 54, 2.2);
+    const grate = new THREE.Mesh(grateGeo, mats.steelGrating);
+    grate.position.set(tx, 0.02, 0);
+    grate.receiveShadow = true;
+    group.add(grate);
+  }
 
   for (let z = -24; z <= 24; z += 12) {
     const beam = new THREE.Mesh(new THREE.BoxGeometry(68, 0.55, 0.45), mats.obsidianMetal);
     beam.position.set(0, 8.1, z);
     group.add(beam);
+
+    // Wall-to-Wall Vaulted Industrial Steel Arch Ribs anchored cleanly into side bunker walls (ZERO floating ends!)
+    const vaultRib = new THREE.Mesh(
+      new THREE.TorusGeometry(33.2, 0.34, 8, 36, Math.PI),
+      mats.obsidianMetal
+    );
+    vaultRib.scale.set(1, 0.11, 1);
+    vaultRib.position.set(0, 4.65, z);
+    group.add(vaultRib);
   }
 
   addBox(0, 0, -34, 70, 8.4, 2, mats.darkConcrete);
@@ -1503,10 +2358,49 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
   addBox(-34, 0, 0, 2, 8.4, 70, mats.darkConcrete);
   addBox(34, 0, 0, 2, 8.4, 70, mats.darkConcrete);
 
-  addBox(-12, 0, -6, 2.2, 8.4, 2.2, mats.darkConcrete);
-  addBox(12, 0, -6, 2.2, 8.4, 2.2, mats.darkConcrete);
-  addBox(-12, 0, 10, 2.2, 8.4, 2.2, mats.darkConcrete);
-  addBox(12, 0, 10, 2.2, 8.4, 2.2, mats.darkConcrete);
+  const vaultPillars: Array<[number, number]> = [
+    [-12, -6],
+    [12, -6],
+    [-12, 10],
+    [12, 10],
+  ];
+  for (const [px, pz] of vaultPillars) {
+    addBox(px, 0, pz, 2.2, 8.4, 2.2, mats.darkConcrete);
+
+    // Chamfered reinforced concrete plinth base + industrial steel collar & diagonal haunch struts
+    const basePlinth = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.58, 1.76, 0.45, 8),
+      mats.obsidianMetal
+    );
+    basePlinth.rotation.y = Math.PI / 8;
+    basePlinth.position.set(px, 0.225, pz);
+    group.add(basePlinth);
+
+    const hazardBand = new THREE.Mesh(
+      new THREE.BoxGeometry(2.34, 0.16, 2.34),
+      mats.brushedBronze
+    );
+    hazardBand.position.set(px, 1.28, pz);
+    group.add(hazardBand);
+
+    const capital = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.88, 1.56, 0.55, 8),
+      mats.obsidianMetal
+    );
+    capital.rotation.y = Math.PI / 8;
+    capital.position.set(px, 7.92, pz);
+    group.add(capital);
+
+    // Angled steel ceiling haunch braces pointing toward central bunker spine
+    const inward = px < 0 ? 1 : -1;
+    const strut = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.14, 0.14, 3.2, 8),
+      mats.gunBarrel
+    );
+    strut.position.set(px + inward * 1.95, 6.85, pz);
+    strut.rotation.z = inward * 0.78;
+    group.add(strut);
+  }
 
   // Overhead industrial bunker light fixtures + Volumetric Light Shaft Cones!
   const lightCoords: Array<[number, number]> = [
@@ -1586,14 +2480,28 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
       group.add(pipe);
     }
     for (const sz of [-18, 0, 18]) {
-      const rack = addBox(side * 30.8, 0, sz, 1.5, 2.8, 2.4, mats.obsidianMetal, 'metal', false);
+      const rack = addBox(side * 30.8, 0, sz, 1.5, 2.8, 2.4, mats.gunBody, 'metal', false);
       rack.castShadow = true;
       const statusBar = new THREE.Mesh(
-        new THREE.BoxGeometry(0.12, 0.14, 1.9),
+        new THREE.BoxGeometry(0.12, 0.12, 1.9),
         mats.turquoiseEmissive
       );
-      statusBar.position.set(side * 29.95, 2.25, sz);
+      statusBar.position.set(side * 29.98, 2.32, sz);
       group.add(statusBar);
+
+      const rackBezel = new THREE.Mesh(
+        new THREE.BoxGeometry(0.1, 1.65, 2.0),
+        mats.steelGrating
+      );
+      rackBezel.position.set(side * 30.02, 1.18, sz);
+      group.add(rackBezel);
+
+      const amberLed = new THREE.Mesh(
+        new THREE.BoxGeometry(0.12, 0.08, 0.65),
+        mats.bronzeEmissive
+      );
+      amberLed.position.set(side * 29.98, 2.08, sz - 0.55);
+      group.add(amberLed);
     }
   }
 
@@ -1604,7 +2512,7 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
     [22, 16],
   ];
   vaultCaches.forEach(([vx, vz], idx) => {
-    const cacheBox = addBox(vx, 0, vz, 1.5, 1.05, 1.5, mats.obsidianMetal, 'metal', true);
+    addBox(vx, 0, vz, 1.5, 1.05, 1.5, mats.obsidianMetal, 'metal', true);
     const cacheTrim = new THREE.Mesh(
       new THREE.BoxGeometry(1.56, 0.12, 1.56),
       idx === 1 ? mats.turquoiseEmissive : mats.bronzeEmissive
@@ -1618,7 +2526,7 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
       y: 0,
       z: vz,
       radius: 2.8,
-      mesh: cacheBox,
+      mesh: cacheTrim,
     });
   });
 
@@ -1631,6 +2539,8 @@ export function buildArena(mapId: MapId, mats: MaterialLibrary): ArenaBuildResul
     z: -25,
     radius: 3.8,
   });
+
+  finalizeStaticBatches();
 
   return {
     group,

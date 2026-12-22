@@ -9,6 +9,11 @@ import {
   signedAngleDiffDeg,
 } from '../game/tacticalCompass';
 import { formatBodycamTimecode } from '../game/tacticalEnvironment';
+import {
+  CROSSHAIR_COLOR_HEX,
+  DEFAULT_COMBAT_SETTINGS,
+  type PlayerCombatSettings,
+} from '../game/playerSettings';
 import type { GameModeId, HudSnapshot, OperatorId } from '../game/types';
 
 interface TacticalHudProps {
@@ -17,6 +22,9 @@ interface TacticalHudProps {
   mode: GameModeId;
   operatorId: OperatorId;
   muted: boolean;
+  touchHudEnabled?: boolean;
+  onToggleTouchHud?: () => void;
+  combatSettings?: PlayerCombatSettings;
   onToggleMute: () => void;
   onTogglePause: () => void;
   onOpenGunsmith: () => void;
@@ -30,6 +38,9 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
   mode,
   operatorId,
   muted,
+  touchHudEnabled = false,
+  onToggleTouchHud,
+  combatSettings = DEFAULT_COMBAT_SETTINGS,
   onToggleMute,
   onTogglePause,
   onOpenGunsmith,
@@ -38,6 +49,7 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
 }) => {
   const radarCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const op = OPERATORS[operatorId];
+  const crosshairHex = CROSSHAIR_COLOR_HEX[combatSettings.crosshairColor] ?? '#2dd4bf';
 
   // The compass strip projects 110 ticks every render. Snapshot identity changes on every
   // HUD push (~10 Hz idle, ~20 Hz during sustained fire), so this ran constantly. It only
@@ -120,6 +132,14 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
         ctx.beginPath();
         ctx.arc(sx, sy, b.revealed ? 3.5 : 3, 0, Math.PI * 2);
         ctx.fill();
+      } else if (b.type === 'ally') {
+        ctx.fillStyle = '#38bdf8';
+        ctx.strokeStyle = '#ccfbf1';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(sx, sy, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
       } else if (b.type === 'turret') {
         ctx.fillStyle = '#38bdf8';
         ctx.fillRect(sx - 3, sy - 3, 6, 6);
@@ -281,6 +301,36 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
         />
       )}
 
+      {/* Kill-Surge Adrenaline Edge Pulse (zero blur) */}
+      {hud.adrenalineActive && (
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            boxShadow: 'inset 0 0 68px rgba(45, 212, 191, 0.24)',
+          }}
+        />
+      )}
+
+      {/* Reflex Focus Bullet-Time Overdrive Peripheral Pulse (zero blur) */}
+      {hud.reflexFocusActive && (
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            boxShadow:
+              'inset 0 0 110px rgba(45, 212, 191, 0.36), inset 0 0 30px rgba(56, 189, 248, 0.28)',
+          }}
+          data-testid="hud-reflex-focus-tint"
+        />
+      )}
+
+      {/* Final-Kill Slow-Motion Cinematic Letterbox Bars */}
+      {hud.finalKillSlowMo && (
+        <>
+          <div className="fixed top-0 left-0 right-0 h-7 bg-black/92 border-b border-[#f59e0b]/45 pointer-events-none" />
+          <div className="fixed bottom-0 left-0 right-0 h-7 bg-black/92 border-t border-[#f59e0b]/45 pointer-events-none" />
+        </>
+      )}
+
       {/* EXACT CENTER DYNAMIC CROSSHAIR, DIRECTIONAL DAMAGE ARC & HITMARKER */}
       <div
         className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
@@ -340,24 +390,98 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
             </div>
           </div>
         ) : (
-          <div className="relative w-12 h-12 flex items-center justify-center">
-            <div className="w-1 h-1 rounded-full bg-[#2dd4bf]" />
-            <div
-              className="absolute w-[2px] h-2.5 bg-white/90"
-              style={{ transform: `translateY(${-spreadPx - 5}px)` }}
-            />
-            <div
-              className="absolute w-[2px] h-2.5 bg-white/90"
-              style={{ transform: `translateY(${spreadPx + 5}px)` }}
-            />
-            <div
-              className="absolute h-[2px] w-2.5 bg-white/90"
-              style={{ transform: `translateX(${-spreadPx - 5}px)` }}
-            />
-            <div
-              className="absolute h-[2px] w-2.5 bg-white/90"
-              style={{ transform: `translateX(${spreadPx + 5}px)` }}
-            />
+          <div
+            className="relative w-12 h-12 flex items-center justify-center"
+            data-testid="hud-crosshair"
+            data-crosshair-style={combatSettings.crosshairStyle}
+            data-crosshair-color={combatSettings.crosshairColor}
+          >
+            {combatSettings.crosshairStyle === 'dot' ? (
+              <>
+                <div
+                  className="w-1.5 h-1.5 rounded-full"
+                  style={{
+                    backgroundColor: crosshairHex,
+                    boxShadow: '0 0 0 1px rgba(0,0,0,0.75)',
+                  }}
+                />
+                {spreadPx > 14 && (
+                  <div
+                    className="absolute rounded-full border"
+                    style={{
+                      width: `${Math.min(34, spreadPx * 1.4)}px`,
+                      height: `${Math.min(34, spreadPx * 1.4)}px`,
+                      borderColor: `${crosshairHex}88`,
+                    }}
+                  />
+                )}
+              </>
+            ) : combatSettings.crosshairStyle === 'chevron' ? (
+              <svg width="36" height="36" viewBox="0 0 36 36">
+                <path
+                  d={`M ${12 - Math.min(4, spreadPx * 0.16)} ${21 + Math.min(4, spreadPx * 0.16)} L 18 15 L ${
+                    24 + Math.min(4, spreadPx * 0.16)
+                  } ${21 + Math.min(4, spreadPx * 0.16)}`}
+                  fill="none"
+                  stroke="#000000"
+                  strokeOpacity="0.65"
+                  strokeWidth="3.6"
+                  strokeLinecap="square"
+                />
+                <path
+                  d={`M ${12 - Math.min(4, spreadPx * 0.16)} ${21 + Math.min(4, spreadPx * 0.16)} L 18 15 L ${
+                    24 + Math.min(4, spreadPx * 0.16)
+                  } ${21 + Math.min(4, spreadPx * 0.16)}`}
+                  fill="none"
+                  stroke={crosshairHex}
+                  strokeWidth="2"
+                  strokeLinecap="square"
+                />
+                <circle cx="18" cy="18" r="1.1" fill={crosshairHex} />
+              </svg>
+            ) : (
+              <>
+                <div
+                  className="w-1.5 h-1.5 rounded-full"
+                  style={{
+                    backgroundColor: crosshairHex,
+                    boxShadow: '0 0 0 1px rgba(0,0,0,0.88)',
+                  }}
+                />
+                <div
+                  className="absolute w-[2px] h-2.5"
+                  style={{
+                    backgroundColor: crosshairHex,
+                    boxShadow: '0 0 0 1px rgba(0,0,0,0.72)',
+                    transform: `translateY(${-spreadPx - 5}px)`,
+                  }}
+                />
+                <div
+                  className="absolute w-[2px] h-2.5"
+                  style={{
+                    backgroundColor: crosshairHex,
+                    boxShadow: '0 0 0 1px rgba(0,0,0,0.72)',
+                    transform: `translateY(${spreadPx + 5}px)`,
+                  }}
+                />
+                <div
+                  className="absolute h-[2px] w-2.5"
+                  style={{
+                    backgroundColor: crosshairHex,
+                    boxShadow: '0 0 0 1px rgba(0,0,0,0.72)',
+                    transform: `translateX(${-spreadPx - 5}px)`,
+                  }}
+                />
+                <div
+                  className="absolute h-[2px] w-2.5"
+                  style={{
+                    backgroundColor: crosshairHex,
+                    boxShadow: '0 0 0 1px rgba(0,0,0,0.72)',
+                    transform: `translateX(${spreadPx + 5}px)`,
+                  }}
+                />
+              </>
+            )}
           </div>
         )}
 
@@ -384,6 +508,30 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
           </svg>
         )}
       </div>
+
+      {/* Directional Enemy Frag Grenade Danger Indicator */}
+      {hud.grenadeDanger?.inDanger && (
+        <div
+          className="fixed left-1/2 top-[63%] -translate-x-1/2 flex items-center gap-2 px-3 py-1 bg-[#2a0c10]/94 border border-[#ef4444] text-xs font-mono font-bold text-[#fecaca]"
+          data-testid="hud-grenade-danger"
+        >
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 16 16"
+            style={{ transform: `rotate(${hud.grenadeDanger.directionRad}rad)` }}
+          >
+            <polygon points="8,1 13,13 8,10 3,13" fill="#ef4444" />
+          </svg>
+          <span>{t(locale, 'UI_HUD_GRENADE_DANGER')}</span>
+          <span className="text-[#f59e0b] tabular-nums">
+            {hud.grenadeDanger.distanceMeters.toFixed(1)}m
+          </span>
+          <span className="text-[#ef4444] tabular-nums">
+            {hud.grenadeDanger.fuseRemaining.toFixed(1)}s
+          </span>
+        </div>
+      )}
 
       {/* Reload / Plant / Defuse / Armor Plate Progress Micro-Arc below Crosshair */}
       {(hud.reloading || hud.plantProgress > 0 || hud.plateProgress > 0) && (
@@ -418,9 +566,21 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
         </div>
       )}
 
-      {/* Upper-Center Tactical Alert & Multi-Kill Banners (clear of compass and crosshair) */}
-      {(hud.outsideEmp || hud.bannerKey || hud.multiKillTier !== 'none') && (
+      {/* Upper-Center Tactical Alert, Multi-Kill & Kinetic Style Medal Banners */}
+      {(hud.outsideEmp ||
+        hud.bannerKey ||
+        hud.multiKillTier !== 'none' ||
+        hud.activeStyleMedal ||
+        hud.finalKillSlowMo) && (
         <div className="fixed left-1/2 top-[104px] -translate-x-1/2 flex flex-col items-center gap-1.5">
+          {hud.finalKillSlowMo && (
+            <div
+              className="tactical-cut-sm px-4 py-1 bg-[#1e1206]/95 border border-[#f59e0b] text-xs font-mono font-bold tracking-[0.2em] text-[#fde68a]"
+              data-testid="hud-final-kill-slowmo"
+            >
+              {t(locale, 'UI_HUD_FINAL_KILL_SLOWMO')}
+            </div>
+          )}
           {hud.multiKillTier !== 'none' && (
             <div
               className="tactical-cut-sm px-4 py-1 bg-[#1e1008]/94 border border-[#f59e0b] text-xs font-mono font-bold tracking-[0.18em] text-[#fde68a]"
@@ -443,6 +603,20 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
                 : 'UNSTOPPABLE · +250'}
             </div>
           )}
+          {hud.activeStyleMedal && (
+            <div
+              className={`tactical-cut-sm px-3.5 py-0.5 text-[11px] font-mono font-bold tracking-[0.14em] border ${
+                hud.activeStyleMedal.accent === 'crimson'
+                  ? 'bg-[#260b10]/94 border-[#ef4444] text-[#fecaca]'
+                  : hud.activeStyleMedal.accent === 'amber'
+                  ? 'bg-[#221406]/94 border-[#f59e0b] text-[#fde68a]'
+                  : 'bg-[#081c20]/94 border-[#2dd4bf] text-[#99f6e4]'
+              }`}
+              data-testid="hud-style-medal"
+            >
+              {t(locale, hud.activeStyleMedal.labelKey)} · +{hud.activeStyleMedal.bonusScore}
+            </div>
+          )}
           {hud.outsideEmp && (
             <div className="px-3.5 py-1 bg-[#7c2d12]/92 border border-[#f59e0b] text-xs font-mono font-bold text-[#fde68a]">
               {t(locale, 'UI_HUD_EMP_WARNING')}
@@ -456,9 +630,19 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
         </div>
       )}
 
-      {/* Lower-Center Contextual Interact Prompt or Aim Hint */}
-      {(hud.interactPrompt || !hud.pointerLocked) && (
+      {/* Lower-Center Contextual Kama Finisher Prompt, Interact Prompt or Aim Hint */}
+      {(hud.finisherTarget || hud.interactPrompt || !hud.pointerLocked) && (
         <div className="fixed left-1/2 bottom-6 -translate-x-1/2 flex flex-col items-center gap-1.5">
+          {hud.finisherTarget && (
+            <div
+              className="tactical-cut-sm px-4 py-1.5 bg-[#2a0c10]/95 border border-[#ef4444] text-xs font-mono font-bold tracking-wide text-[#fecaca] flex items-center gap-2"
+              data-testid="hud-finisher-prompt"
+            >
+              <span className="w-2 h-2 bg-[#ef4444] rotate-45 inline-block" />
+              <span>{t(locale, 'UI_HUD_FINISHER_PROMPT')}</span>
+              <span className="text-[#f59e0b]">· {hud.finisherTarget.callsign}</span>
+            </div>
+          )}
           {hud.interactPrompt && (
             <div className="tactical-cut-sm px-4 py-1.5 bg-[#0c131c]/94 border border-[#f59e0b] text-xs font-mono font-semibold text-white">
               {t(locale, hud.interactPrompt)}
@@ -467,8 +651,8 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
               )}
             </div>
           )}
-          {!hud.pointerLocked && !hud.interactPrompt && (
-            <div className="px-3 py-1 bg-[#0a0f16]/82 border border-white/10 text-[11px] font-mono text-[#e2e8f0]">
+          {!hud.pointerLocked && !touchHudEnabled && !hud.interactPrompt && !hud.finisherTarget && (
+            <div className="tactical-cut-sm px-3.5 py-1 bg-[#070c12]/88 border border-white/15 text-[11px] font-mono text-[#e2e8f0] hud-text-shadow">
               {t(locale, 'UI_HUD_CLICK_TO_AIM')}
             </div>
           )}
@@ -478,8 +662,12 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
       {/* ================================================================= */}
       {/* CLUSTER 1: TOP-CENTER COMPACT MATCH SCORE, TIMER & BEARING COMPASS */}
       {/* ================================================================= */}
-      <div className="fixed top-3 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1">
-        <div className="tactical-cut-sm flex items-center gap-4 px-5 py-1.5 bg-[#0a0f16]/90 border border-white/15">
+      <div
+        className={`fixed left-1/2 -translate-x-1/2 flex flex-col items-center gap-1 ${
+          touchHudEnabled ? 'top-12 sm:top-3' : 'top-3'
+        }`}
+      >
+        <div className="tactical-cut-sm flex items-center gap-3 sm:gap-4 px-3.5 sm:px-5 py-1.5 bg-[#0a0f16]/90 border border-white/15">
           <div className="flex items-center gap-2 font-mono tabular-nums">
             <span className="text-lg font-bold text-[#2dd4bf]" data-testid="hud-player-score">
               {hud.playerScore}
@@ -507,7 +695,7 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
                 ? `${t(locale, 'UI_HUD_ROUND')} ${hud.roundNumber} · ${phaseLabel}`
                 : mode === 'steppe_br'
                 ? `${t(locale, 'UI_HUD_EMP_PHASE')} ${hud.empPhase}/6`
-                : t(locale, modeMeta.mapNameKey)}
+                : t(locale, modeMeta.nameKey)}
             </div>
           </div>
 
@@ -528,7 +716,7 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
           const { heading, ticks, pingOffset } = compass;
           return (
             <div
-              className="w-[300px] h-6 bg-[#0a0f16]/86 border border-white/12 flex items-stretch"
+              className="w-[260px] sm:w-[300px] h-6 bg-[#0a0f16]/86 border border-white/12 flex items-stretch"
               data-testid="hud-compass"
             >
               <div className="relative flex-1 overflow-hidden">
@@ -578,20 +766,72 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
             {t(locale, 'UI_HUD_NVG_ACTIVE')} · {hud.powerTimer}s
           </div>
         )}
+
+        {/* Compact Mobile Combat Telemetry Strip (replaces bottom desktop panels when Touch HUD is active) */}
+        {touchHudEnabled && (
+          <div
+            data-testid="hud-mobile-telemetry"
+            className="flex items-center gap-3 px-3 py-1 bg-[#0a0f16]/90 border border-white/15 font-mono text-[11px] tabular-nums whitespace-nowrap"
+          >
+            <span className="text-[#2dd4bf] font-bold">HP {hud.hp}</span>
+            <span className="text-[#38bdf8]">AR {hud.armor}</span>
+            <span className="text-[#64748b]">|</span>
+            <span className="text-white font-semibold truncate max-w-[96px]">
+              {t(locale, weapon.nameKey)}
+            </span>
+            <span
+              data-testid="hud-ammo"
+              className={
+                !weapon.isMelee && hud.ammo <= Math.ceil(hud.magSize * 0.25)
+                  ? 'text-[#f59e0b] font-bold'
+                  : 'text-white font-bold'
+              }
+            >
+              {weapon.isMelee ? '∞' : `${hud.ammo}/${hud.reserve}`}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* ================================================================= */}
-      {/* TOP-LEFT BODYCAM HELMET FEED REC TIMECODE                         */}
+      {/* TOP-LEFT BODYCAM HELMET FEED REC TIMECODE & TACTICAL RADIO COMMS  */}
       {/* ================================================================= */}
       <div
-        className="fixed top-3 left-4 flex items-center gap-2 px-2.5 py-1 bg-[#0a0f16]/76 border border-white/12 font-mono text-[10px] tracking-[0.14em] text-[#e2e8f0] tabular-nums"
-        data-testid="hud-bodycam-rec"
+        className={`fixed top-3 left-4 flex-col items-start gap-1.5 ${
+          touchHudEnabled ? 'hidden sm:flex' : 'flex'
+        }`}
       >
-        <span className="w-2 h-2 rounded-full bg-[#ef4444] animate-pulse" />
-        <span className="font-bold text-white">REC</span>
-        <span className="text-[#94a3b8]">{formatBodycamTimecode(hud.elapsedSec)}</span>
-        <span className="text-[#64748b]">·</span>
-        <span className="text-[#2dd4bf]">AXON-01</span>
+        <div
+          className="flex items-center gap-2 px-2.5 py-1 bg-[#0a0f16]/76 border border-white/12 font-mono text-[10px] tracking-[0.14em] text-[#e2e8f0] tabular-nums"
+          data-testid="hud-bodycam-rec"
+        >
+          <span className="w-2 h-2 rounded-full bg-[#ef4444] shadow-[0_0_6px_rgba(239,68,68,0.85)]" />
+          <span className="font-bold text-white">REC</span>
+          <span className="text-[#94a3b8]">{formatBodycamTimecode(hud.elapsedSec)}</span>
+          <span className="text-[#64748b]">·</span>
+          <span className="text-[#2dd4bf]">AXON-01</span>
+        </div>
+
+        {hud.radioComms && (
+          <div
+            className={`max-w-[304px] px-2.5 py-1.5 bg-[#0a0f16]/88 border-l-2 font-mono text-[10px] leading-snug ${
+              hud.radioComms.priority === 'urgent'
+                ? 'border-[#f59e0b] text-[#fde68a]'
+                : 'border-[#2dd4bf] text-[#cbd5e1]'
+            }`}
+            data-testid="hud-radio-comms"
+          >
+            <div className="flex items-center gap-1.5 text-[9px] tracking-[0.12em] uppercase opacity-90 mb-0.5">
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  hud.radioComms.priority === 'urgent' ? 'bg-[#f59e0b]' : 'bg-[#2dd4bf]'
+                }`}
+              />
+              <span className="font-bold">{t(locale, hud.radioComms.speakerKey)}</span>
+            </div>
+            <div>{t(locale, hud.radioComms.lineKey)}</div>
+          </div>
+        )}
       </div>
 
       {/* ================================================================= */}
@@ -599,6 +839,26 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
       {/* ================================================================= */}
       <div className="fixed top-3 right-4 flex flex-col items-end gap-2">
         <div className="flex items-center gap-1.5 pointer-events-auto">
+          {onToggleTouchHud && (
+            <button
+              type="button"
+              tabIndex={0}
+              data-testid="hud-touch-toggle"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleTouchHud();
+              }}
+              aria-label={locale === 'tr-TR' ? 'Dokunmatik Kontrolleri Aç/Kapat' : 'Toggle Touch Controls'}
+              title={locale === 'tr-TR' ? 'Dokunmatik HUD' : 'Touch HUD'}
+              className={`h-8 px-2 flex items-center justify-center border text-[10px] font-mono font-bold cursor-pointer whitespace-nowrap ${
+                touchHudEnabled
+                  ? 'bg-[#13252a]/92 border-[#2dd4bf] text-[#2dd4bf]'
+                  : 'bg-[#0a0f16]/90 border-white/15 text-[#94a3b8] hover:text-white'
+              }`}
+            >
+              {locale === 'tr-TR' ? 'MOBİL' : 'TOUCH'}
+            </button>
+          )}
           <button
             type="button"
             tabIndex={0}
@@ -685,21 +945,61 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
       {/* ================================================================= */}
       {/* CLUSTER 2: BOTTOM-LEFT RADAR, VITALITY SOCKETS & OPERATOR ABILITY */}
       {/* ================================================================= */}
-      <div className="fixed bottom-4 left-4 flex items-end gap-3">
+      {!touchHudEnabled && (
+      <div className="fixed bottom-4 left-4 flex flex-col items-start gap-2">
+        {/* Compact Allied Fireteam Vitality Strip (Team Modes) */}
+        {hud.allies && hud.allies.length > 0 && (
+          <div
+            className="flex items-center gap-1.5"
+            data-testid="hud-allied-squad"
+          >
+            {hud.allies.map((ally) => (
+              <div
+                key={ally.id}
+                className={`px-2 py-1 bg-[#0a0f16]/88 border text-[10px] font-mono tabular-nums min-w-[104px] ${
+                  ally.alive ? 'border-[#38bdf8]/45 text-[#e2e8f0]' : 'border-white/10 text-[#64748b] opacity-65'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className={ally.alive ? 'text-[#38bdf8] font-semibold' : 'line-through'}>
+                    {ally.callsign}
+                  </span>
+                  <span>{ally.alive ? ally.hp : 'KIA'}</span>
+                </div>
+                <div className="h-1 bg-[#1e293b] mt-1 overflow-hidden">
+                  <div
+                    className="h-full bg-[#38bdf8]"
+                    style={{ width: `${Math.round((ally.hp / Math.max(1, ally.maxHp)) * 100)}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="flex items-end gap-3">
         {/* Live Mini-Radar Canvas */}
         <div className="relative w-[108px] h-[108px] shrink-0">
           <canvas ref={radarCanvasRef} width={108} height={108} className="w-full h-full" />
         </div>
 
         {/* Vitality + Armor Pips + Ability Socket */}
-        <div className="tactical-cut-sm bg-[#0a0f16]/90 border border-white/12 px-4 py-2.5 min-w-[224px] space-y-2">
+        <div className="tactical-cut-sm bg-[#080d14]/88 border border-white/[0.14] border-t-[#2dd4bf]/45 px-4 py-2.5 min-w-[248px] space-y-2 shadow-[0_6px_22px_rgba(0,0,0,0.45)]">
           {/* Top Status Micro-Row (Cloak / Bilge Sense / Crouch / Stealth / Peek) */}
           <div className="flex items-center justify-between text-[10px] font-mono text-[#94a3b8]">
             <span>
               {t(locale, op.nameKey)} · {t(locale, op.callsignKey)}
             </span>
-            <span className={hud.cloakActive || hud.bilgeSenseActive ? 'text-[#2dd4bf]' : ''}>
-              {hud.cloakActive
+            <span
+              className={
+                hud.adrenalineActive || hud.cloakActive || hud.bilgeSenseActive
+                  ? 'text-[#2dd4bf] font-semibold'
+                  : ''
+              }
+            >
+              {hud.adrenalineActive
+                ? t(locale, 'UI_HUD_ADRENALINE')
+                : hud.cloakActive
                 ? t(locale, 'UI_HUD_CLOAK_ACTIVE')
                 : hud.isCrouching
                 ? hud.isSilentWalk || operatorId === 'borte'
@@ -781,12 +1081,64 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Kinetic Flow Momentum & Reflex Focus Overdrive Meter */}
+          <div
+            className="pt-1.5 border-t border-white/10 space-y-1"
+            data-testid="hud-flow-meter"
+          >
+            <div className="flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums whitespace-nowrap">
+              <span
+                className={
+                  hud.reflexFocusActive
+                    ? 'text-[#2dd4bf] font-bold'
+                    : hud.reflexFocusReady
+                    ? 'text-[#f59e0b] font-bold'
+                    : 'text-[#94a3b8]'
+                }
+              >
+                {hud.reflexFocusActive
+                  ? `${t(locale, 'UI_HUD_FOCUS_ACTIVE')} · ${hud.reflexFocusTimer ?? 0}s`
+                  : hud.reflexFocusReady
+                  ? t(locale, 'UI_HUD_FOCUS_READY')
+                  : `${t(locale, 'UI_HUD_FLOW_MOMENTUM')} x${hud.flowTier ?? 1}`}
+              </span>
+              {!hud.reflexFocusActive && !hud.reflexFocusReady && (
+                <span className="text-[#2dd4bf]">{hud.flowMomentum ?? 0}%</span>
+              )}
+            </div>
+            <div className="h-1 bg-[#1e293b] overflow-hidden">
+              <div
+                className={`h-full transition-all duration-150 ${
+                  hud.reflexFocusActive
+                    ? 'bg-[#38bdf8]'
+                    : hud.reflexFocusReady
+                    ? 'bg-[#f59e0b]'
+                    : 'bg-[#2dd4bf]'
+                }`}
+                style={{
+                  width: `${
+                    hud.reflexFocusActive
+                      ? Math.round(
+                          ((hud.reflexFocusTimer ?? 0) /
+                            Math.max(0.1, hud.reflexFocusDuration ?? 3.6)) *
+                            100
+                        )
+                      : Math.min(100, hud.flowMomentum ?? 0)
+                  }%`,
+                }}
+              />
+            </div>
+          </div>
+        </div>
         </div>
       </div>
+      )}
 
       {/* ================================================================= */}
       {/* CLUSTER 3: BOTTOM-RIGHT WEAPON, AMMO, UTILITIES & ECONOMY         */}
       {/* ================================================================= */}
+      {!touchHudEnabled && (
       <div className="fixed bottom-4 right-4 flex flex-col items-end gap-1.5">
         {/* Contextual Buy Menu [B] or Scorestreak [T] Prompt */}
         <div className="flex items-center gap-2 pointer-events-auto">
@@ -810,7 +1162,7 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
           )}
         </div>
 
-        <div className="tactical-cut-sm bg-[#0a0f16]/90 border border-white/12 px-4 py-2.5 min-w-[235px]">
+        <div className="tactical-cut-sm bg-[#080d14]/88 border border-white/[0.14] border-t-[#f59e0b]/45 px-4 py-2.5 min-w-[244px] shadow-[0_6px_22px_rgba(0,0,0,0.45)]">
           <div className="flex items-baseline justify-between gap-4">
             <div>
               <div
@@ -895,6 +1247,7 @@ export const TacticalHud: React.FC<TacticalHudProps> = ({
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 };

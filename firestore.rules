@@ -1,0 +1,232 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Phase 3: Reusable hardened primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isSignedIn()
+        && request.auth.uid == userId
+        && request.auth.token.email_verified == true;
+    }
+
+    function isValidCallsign(val) {
+      return val is string
+        && val.size() >= 2
+        && val.size() <= 24
+        && val.matches('^[a-zA-Z0-9ğüşöçıİĞÜŞÖÇ _\\-]+$');
+    }
+
+    function isValidSkinId(val) {
+      return val is string
+        && val.size() <= 32
+        && val in ['otuken_steel', 'kultigin_gold', 'turquoise_tamga', 'bozkurt_obsidian'];
+    }
+
+    function isValidOperatorId(val) {
+      return val is string
+        && val.size() <= 24
+        && val in ['borte', 'tugrul', 'almila', 'kursad', 'tomris', 'bilge'];
+    }
+
+    function isValidPrimaryWeaponId(val) {
+      return val is string
+        && val.size() <= 24
+        && val in ['mpt76x', 'ak38', 'kirgiz9', 'bora338', 'turan12'];
+    }
+
+    function isValidWeaponSkinsMap(skins) {
+      return skins is map
+        && skins.keys().hasAll(['mpt76x', 'ak38', 'kirgiz9', 'bora338', 'turan12', 'sarsilmaz9x', 'kama'])
+        && skins.keys().hasOnly(['mpt76x', 'ak38', 'kirgiz9', 'bora338', 'turan12', 'sarsilmaz9x', 'kama'])
+        && isValidSkinId(skins.mpt76x)
+        && isValidSkinId(skins.ak38)
+        && isValidSkinId(skins.kirgiz9)
+        && isValidSkinId(skins.bora338)
+        && isValidSkinId(skins.turan12)
+        && isValidSkinId(skins.sarsilmaz9x)
+        && isValidSkinId(skins.kama);
+    }
+
+    function isValidPlayerProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'callsign',
+          'xp',
+          'rankedPoints',
+          'matchesPlayed',
+          'matchesWon',
+          'totalElims',
+          'totalHeadshots',
+          'preferredOperator',
+          'preferredWeapon',
+          'weaponSkins',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'callsign',
+          'xp',
+          'rankedPoints',
+          'matchesPlayed',
+          'matchesWon',
+          'totalElims',
+          'totalHeadshots',
+          'preferredOperator',
+          'preferredWeapon',
+          'weaponSkins',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && isValidCallsign(data.callsign)
+        && data.xp is number && data.xp >= 0 && data.xp <= 10000000
+        && data.rankedPoints is number && data.rankedPoints >= 0 && data.rankedPoints <= 9999
+        && data.matchesPlayed is number && data.matchesPlayed >= 0 && data.matchesPlayed <= 100000
+        && data.matchesWon is number && data.matchesWon >= 0 && data.matchesWon <= 100000
+        && data.matchesWon <= data.matchesPlayed
+        && data.totalElims is number && data.totalElims >= 0 && data.totalElims <= 1000000
+        && data.totalHeadshots is number && data.totalHeadshots >= 0 && data.totalHeadshots <= 1000000
+        && data.totalHeadshots <= data.totalElims
+        && isValidOperatorId(data.preferredOperator)
+        && isValidPrimaryWeaponId(data.preferredWeapon)
+        && isValidWeaponSkinsMap(data.weaponSkins)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLeaderboardEntry(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'callsign',
+          'rankedPoints',
+          'xp',
+          'matchesWon',
+          'totalElims',
+          'favoriteSkin',
+          'isPublic',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'callsign',
+          'rankedPoints',
+          'xp',
+          'matchesWon',
+          'totalElims',
+          'favoriteSkin',
+          'isPublic',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && isValidCallsign(data.callsign)
+        && data.rankedPoints is number && data.rankedPoints >= 0 && data.rankedPoints <= 9999
+        && data.xp is number && data.xp >= 0 && data.xp <= 10000000
+        && data.matchesWon is number && data.matchesWon >= 0 && data.matchesWon <= 100000
+        && data.totalElims is number && data.totalElims >= 0 && data.totalElims <= 1000000
+        && isValidSkinId(data.favoriteSkin)
+        && data.isPublic is bool && data.isPublic == true
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Private owner-only cloud save (no list scraping, no cross-user reads)
+    match /players/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidPlayerProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidPlayerProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Sync career progression, loadout, skins, or callsign
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'callsign',
+            'xp',
+            'rankedPoints',
+            'matchesPlayed',
+            'matchesWon',
+            'totalElims',
+            'totalHeadshots',
+            'preferredOperator',
+            'preferredWeapon',
+            'weaponSkins',
+            'updatedAt'
+          ])
+        );
+    }
+
+    // Public-safe split collection for Global Ranked League Leaderboard (zero PII)
+    match /leaderboard/{userId} {
+      allow get: if isValidId(userId)
+        && (
+          (isSignedIn() && request.auth.uid == userId)
+          || (resource != null && existing().isPublic == true)
+        );
+      allow list: if existing().isPublic == true;
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidLeaderboardEntry(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidLeaderboardEntry(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update ranked stats or showcased finish
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'callsign',
+            'rankedPoints',
+            'xp',
+            'matchesWon',
+            'totalElims',
+            'favoriteSkin',
+            'updatedAt'
+          ])
+        );
+    }
+  }
+}

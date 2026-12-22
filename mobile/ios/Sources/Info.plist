@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDisplayName</key>
+    <string>Tonyukuk'un Fedaileri</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.tonyukuk.sentinels</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>UISupportedInterfaceOrientations</key>
+    <array>
+        <string>UIInterfaceOrientationLandscapeLeft</string>
+        <string>UIInterfaceOrientationLandscapeRight</string>
+    </array>
+    <key>UIRequiresFullScreen</key>
+    <true/>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsArbitraryLoads</key>
+        <false/>
+    </dict>
+    <key>NSMotionUsageDescription</key>
+    <string>Jiroskop destekli hassas nişan alma kontrolleri için hareket sensörü kullanılır.</string>
+    <key>UIRequiredDeviceCapabilities</key>
+    <array>
+        <string>arm64</string>
+        <string>metal</string>
+    </array>
+    <key>SentinelsODRArenaTags</key>
+    <array>
+        <string>arena_silk_citadel</string>
+        <string>arena_caspian_rig</string>
+        <string>arena_orkhon_valley</string>
+        <string>arena_altai_vault</string>
+    </array>
+</dict>
+</plist>

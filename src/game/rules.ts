@@ -413,7 +413,7 @@ export const GAME_MODES: Record<GameModeId, ModeMeta> = {
     nameKey: 'MODE_BR_NAME',
     descKey: 'MODE_BR_DESC',
     mapNameKey: 'MAP_ORKHON_VALLEY_NAME',
-    targetScore: 12,
+    targetScore: 7,
     allowTpp: true,
   },
   caravan_extraction: {

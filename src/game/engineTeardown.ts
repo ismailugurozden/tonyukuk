@@ -34,6 +34,8 @@ import {
   _v3,
 } from './engineScratch';
 import {
+  disposeExplosionEffects,
+  type ExplosionSlot,
   type TracerSlot,
 } from './vfxParticles';
 
@@ -76,6 +78,9 @@ export interface EngineTeardownContext {
   decalMesh: any;
   disposed: boolean;
   envTexture: THREE.Texture | null;
+  envRenderTarget: THREE.RenderTarget | null;
+  explosionPool?: ExplosionSlot[];
+  explosionSharedGeos?: THREE.BufferGeometry[];
   flashlightCone: any;
   flashlightSpot: any;
   flashlightTarget: any;
@@ -95,6 +100,7 @@ export interface EngineTeardownContext {
   rendererReady: boolean;
   resizeObserver: ResizeObserver | null;
   scene: THREE.Scene;
+  scorchMesh?: THREE.InstancedMesh;
   sharedGeos: Set<THREE.BufferGeometry>;
   shellMesh: any;
   shieldMesh: THREE.Mesh | null;
@@ -126,7 +132,11 @@ export interface EngineTeardownContext {
 
 export function dispose(ctx: EngineTeardownContext): void {
     ctx.disposed = true;
-    cancelAnimationFrame(ctx.frameId);
+    if (ctx.isSoftwareGl) {
+      window.clearTimeout(ctx.frameId);
+    } else {
+      cancelAnimationFrame(ctx.frameId);
+    }
     window.removeEventListener('keydown', ctx.onKeyDown);
     window.removeEventListener('keyup', ctx.onKeyUp);
     window.removeEventListener('mousedown', ctx.onMouseDown);
@@ -191,6 +201,7 @@ export function dispose(ctx: EngineTeardownContext): void {
       ctx.pingBeacon.geometry.dispose();
       (ctx.pingBeacon.material as THREE.Material).dispose();
     }
+    disposeExplosionEffects(ctx);
     if (ctx.muzzlePointLight) {
       ctx.camera.remove(ctx.muzzlePointLight);
     }
@@ -224,7 +235,11 @@ export function dispose(ctx: EngineTeardownContext): void {
       (ctx.sky.material as THREE.Material).dispose();
     }
     ctx.plankGeo.dispose();
-    if (ctx.envTexture) {
+    if (ctx.envRenderTarget) {
+      ctx.envRenderTarget.dispose();
+      ctx.envRenderTarget = null;
+      ctx.envTexture = null;
+    } else if (ctx.envTexture) {
       ctx.envTexture.dispose();
       ctx.envTexture = null;
     }
@@ -243,6 +258,23 @@ export function dispose(ctx: EngineTeardownContext): void {
 export function disposeObject3D(ctx: EngineTeardownContext, root: THREE.Object3D): void {
     const disposedGeos = new Set<THREE.BufferGeometry>();
     const disposedMats = new Set<THREE.Material>();
+    const disposedTex = new Set<THREE.Texture>();
+    const sharedTextures = ctx.mats.sharedTextures;
+
+    const disposeMaterialWithMaps = (m: THREE.Material) => {
+      if (!m || ctx.mats.sharedMaterials.has(m) || disposedMats.has(m)) return;
+      disposedMats.add(m);
+      const record = m as unknown as Record<string, unknown>;
+      for (const slot of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'alphaMap', 'bumpMap', 'aoMap']) {
+        const tex = record[slot] as THREE.Texture | null | undefined;
+        if (tex && typeof tex.dispose === 'function' && !sharedTextures?.has(tex) && !disposedTex.has(tex)) {
+          disposedTex.add(tex);
+          tex.dispose();
+        }
+      }
+      m.dispose();
+    };
+
     root.traverse((obj) => {
       const renderable = obj as THREE.Mesh;
       if (renderable.geometry && !ctx.sharedGeos.has(renderable.geometry) && !disposedGeos.has(renderable.geometry)) {
@@ -252,14 +284,10 @@ export function disposeObject3D(ctx: EngineTeardownContext, root: THREE.Object3D
       const mat = renderable.material;
       if (Array.isArray(mat)) {
         for (const m of mat) {
-          if (m && !ctx.mats.sharedMaterials.has(m) && !disposedMats.has(m)) {
-            disposedMats.add(m);
-            m.dispose();
-          }
+          disposeMaterialWithMaps(m);
         }
-      } else if (mat && !ctx.mats.sharedMaterials.has(mat) && !disposedMats.has(mat)) {
-        disposedMats.add(mat);
-        mat.dispose();
+      } else if (mat) {
+        disposeMaterialWithMaps(mat);
       }
     });
   }

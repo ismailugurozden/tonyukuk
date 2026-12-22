@@ -19,13 +19,26 @@ import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
 import type { LocalizationKey } from '../localization/locales';
 import {
   DEFAULT_LOADOUTS,
+  WEAPONS,
 } from './weapons';
 
 import {
   BOMB_FUSE_SEC,
+  GAME_MODES,
   isPlayerAttackingRound,
 } from './rules';
 import { createMaterialLibrary, type MaterialLibrary } from './textures';
+import type { WeaponViewmodelRig } from './models';
+import {
+  createDefaultWeaponSkins,
+  sanitizeWeaponSkinId,
+  type WeaponSkinId,
+} from './weaponSkins';
+import {
+  createMobileDrsState,
+  stepMobileDrs,
+  type MobileDrsState,
+} from './mobilePerformance';
 
 import {
   type ArenaBuildResult,
@@ -48,6 +61,22 @@ import {
   createInactivePing,
   type ActivePingState,
 } from './tacticalPing';
+import {
+  activateReflexFocus,
+  computeFinisherCameraCurve,
+  createFlowState,
+  createRadioCommsState,
+  findFinisherCandidate,
+  FINISHER_ARMOR_SIPHON,
+  FINISHER_DURATION_SEC,
+  FINISHER_HP_SIPHON,
+  FINISHER_STRIKE_T,
+  triggerRadioComms as dispatchRadioComms,
+  type FlowState,
+  type RadioCommsEvent,
+  type RadioCommsState,
+  type StyleMedalSpec,
+} from './actionCombat';
 
 import type {
   ComputedWeaponStats,
@@ -67,9 +96,11 @@ import {
   detectSoftwareWebGL,
 } from './engineUtils';
 import type {
+  ActiveEnemyGrenade,
   ActiveProjectile,
   ActiveSmoke,
   ActiveTurret,
+  AllyActor,
   DebrisPiece,
   EnemyActor,
   EngineCallbacks,
@@ -78,6 +109,28 @@ import type {
   ParticleSlot,
   ShellSlot,
 } from './engineTypes';
+import {
+  getAlliedSquadCount,
+  type BotDifficultyId,
+} from './botDifficulty';
+import {
+  clearAllies,
+  damageAlly,
+  spawnAllies,
+  updateAllies,
+  type AllyDirectorContext,
+} from './allyDirector';
+import { RemotePlayerDirector } from './remotePlayerDirector';
+import type { ClientPoseDelta, LobbyTeam, RemotePlayerState } from './multiplayerProtocol';
+import {
+  sanitizeCombatSettings,
+  type PlayerCombatSettings,
+} from './playerSettings';
+import {
+  spawnEnemyGrenade,
+  updateEnemyGrenades,
+  type EnemyGrenadeContext,
+} from './enemyGrenadesRuntime';
 import {
   _dir,
   _forward,
@@ -93,13 +146,16 @@ import {
 import {
   ejectBrassShell,
   initVfxPools,
+  spawnExplosion,
   spawnParticles,
   spawnTracer,
   stampBulletDecal,
   updateSmokesAndParticles,
+  type ExplosionSlot,
   type TracerSlot,
   type VfxContext,
 } from './vfxParticles';
+import type { ExplosionKind } from './explosionMath';
 import {
   handleContextMenu,
   handleKeyDown,
@@ -219,6 +275,11 @@ import {
   type RenderPipelineContext,
 } from './renderPipeline';
 
+import {
+  computeTouchLookDelta,
+  type MobileTouchAction,
+} from './mobileControls';
+
 export type { EngineCallbacks, GraphicsQuality, GraphicsSettings } from './engineTypes';
 
 export class SentinelsEngine {
@@ -246,6 +307,8 @@ export class SentinelsEngine {
   private rimLight!: THREE.DirectionalLight;
   private bounceLight!: THREE.DirectionalLight;
   private ambientDust!: THREE.InstancedMesh;
+  private touchMoveForward = 0;
+  private touchMoveRight = 0;
   private ambientDustMat!: THREE.SpriteNodeMaterial;
   private shellPool: ShellSlot[] = [];
   private shellMesh!: THREE.InstancedMesh;
@@ -253,13 +316,16 @@ export class SentinelsEngine {
   private decalCursor = 0;
   private readonly decalPoolSize = 64;
   private envTexture: THREE.Texture | null = null;
+  private envRenderTarget: THREE.RenderTarget | null = null;
   private renderPipeline: THREE.RenderPipeline | null = null;
   private ppAoStrength = uniform(0.82);
   private ppBloomMix = uniform(1.0);
   private ppChromaticStrength = uniform(0.048);
+  private ppDesaturation = uniform(0);
   private ppVignetteStrength = uniform(0.58);
   private ppGrainTime = uniform(0);
   private ppGrainStrength = uniform(0.026);
+  private ppBaseGrain = 0.026;
   private ppWindTime = uniform(0);
   private ppPingHostile = uniform(0);
   private pingBeacon!: THREE.Mesh;
@@ -274,6 +340,7 @@ export class SentinelsEngine {
     renderScale: 1.0,
     volumetrics: true,
   };
+  private mobileDrs: MobileDrsState = createMobileDrsState({ enabled: false });
   // Quality-owned baselines for the two post-FX terms that also react to gameplay.
   // engineLoop composes its dynamic kick on top of these instead of overwriting them,
   // so lowering the quality actually turns the effect off.
@@ -284,6 +351,7 @@ export class SentinelsEngine {
   private sharedGeos = new Set<THREE.BufferGeometry>();
   private cachedWeaponStats = new Map<WeaponId, ComputedWeaponStats>();
   private viewmodelFillLight!: THREE.PointLight;
+  private viewmodelRimLight!: THREE.PointLight;
   private muzzlePointLight!: THREE.PointLight;
   private flashlightSpot!: THREE.SpotLight;
   private flashlightTarget!: THREE.Object3D;
@@ -300,16 +368,7 @@ export class SentinelsEngine {
 
   // Player Viewmodel & TPP Avatar
   private weaponMount = new THREE.Group();
-  private viewmodelObj: {
-    root: THREE.Group;
-    muzzleFlash: THREE.Mesh;
-    laserBeam: THREE.Mesh | null;
-    boltMesh: THREE.Mesh | null;
-    boltBaseZ: number;
-    chargingHandle: THREE.Mesh | null;
-    chargingBaseZ: number;
-    barrelHeatUniform: { value: number } | null;
-  } | null = null;
+  private viewmodelObj: WeaponViewmodelRig | null = null;
   private tppAvatar: THREE.Group | null = null;
   private shieldMesh: THREE.Mesh | null = null;
 
@@ -319,6 +378,7 @@ export class SentinelsEngine {
   private operatorId: OperatorId = 'borte';
   private primaryWeaponId: WeaponId = 'mpt76x';
   private loadouts: Record<WeaponId, WeaponLoadout> = structuredClone(DEFAULT_LOADOUTS);
+  private weaponSkins: Record<WeaponId, WeaponSkinId> = createDefaultWeaponSkins();
 
   // Player kinematic state
   private px = 0;
@@ -394,6 +454,29 @@ export class SentinelsEngine {
   private timeSinceLastKill = 99;
   private multiKillTier: 'none' | 'double' | 'triple' | 'quad' | 'ace' = 'none';
   private multiKillTimer = 0;
+  private adrenalineTimer = 0;
+  private drawTimer = 0;
+  private meleeSlashTimer = 0;
+  private readonly meleeSlashDuration = 0.34;
+  private sensitivityMultiplier = 1.0;
+  private baseFov = 78;
+  private botDifficulty: BotDifficultyId = 'veteran';
+  private alliesEnabled = true;
+
+  // AAA Action-Combat systems (Flow Momentum, Reflex Focus, Kama Finisher, Final-Kill Slow-Mo, Radio Comms)
+  private flowState: FlowState = createFlowState();
+  private activeStyleMedal: StyleMedalSpec | null = null;
+  private styleMedalTimer = 0;
+  private finalKillSlowMoTimer = 0;
+  private radioComms: RadioCommsState = createRadioCommsState();
+  private finisherActive = false;
+  private finisherTimer = 0;
+  private finisherProgress = 0;
+  private finisherTargetId: string | null = null;
+  private finisherStrikeDone = false;
+  private finisherStartPos = new THREE.Vector3();
+  private finisherEndPos = new THREE.Vector3();
+  private finisherPrevSlot: 1 | 2 | 3 = 1;
 
   // Equipment & Ability
   private abilityState: 'ready' | 'active' | 'cooldown' = 'ready';
@@ -457,10 +540,17 @@ export class SentinelsEngine {
 
   // Entities & Pooled VFX
   private enemies: EnemyActor[] = [];
+  private allies: AllyActor[] = [];
+  private enemyGrenades: ActiveEnemyGrenade[] = [];
+  private enemyGrenadeCooldown = 4.5;
   private raycaster = new THREE.Raycaster();
   private projectiles: ActiveProjectile[] = [];
   private particles: ParticleSlot[] = [];
   private particleMesh!: THREE.InstancedMesh;
+  private explosionPool: ExplosionSlot[] = [];
+  private explosionSharedGeos: THREE.BufferGeometry[] = [];
+  private scorchMesh!: THREE.InstancedMesh;
+  private scorchCursor = 0;
   private tracerPool: TracerSlot[] = [];
 
   // Unified Input state
@@ -513,11 +603,17 @@ export class SentinelsEngine {
     // Weapon Viewmodel mount + subtle close-range tactical fill light for dark interiors (Altai Vault)
     this.sharedGeos.add(this.plankGeo);
     this.weaponMount.position.set(0.22, -0.2, -0.4);
+    this.weaponMount.visible = false;
     this.camera.add(this.weaponMount);
 
-    this.viewmodelFillLight = new THREE.PointLight(0xdcebff, 1.35, 2.2, 2);
-    this.viewmodelFillLight.position.set(0.18, 0.12, -0.22);
+    // 2-point tactical studio lighting on the FPP weapon (warm key + cool rim) for CODM/PUBGM material pop
+    this.viewmodelFillLight = new THREE.PointLight(0xffe8c8, 1.55, 2.6, 1.8);
+    this.viewmodelFillLight.position.set(0.26, 0.16, -0.2);
     this.camera.add(this.viewmodelFillLight);
+
+    this.viewmodelRimLight = new THREE.PointLight(0x7eb8ff, 0.58, 2.4, 1.8);
+    this.viewmodelRimLight.position.set(-0.24, 0.14, -0.34);
+    this.camera.add(this.viewmodelRimLight);
 
     // Zero-shadow dynamic muzzle flash light for dark corridors (Altai Vault / Silk Citadel arches)
     this.muzzlePointLight = new THREE.PointLight(0xffb74d, 0, 12, 2);
@@ -586,8 +682,8 @@ export class SentinelsEngine {
     this.laserDotMesh.visible = false;
     this.scene.add(this.laserDotMesh);
 
-    // Zero-shadow transient blast shockwave flash light for explosive hazard barrels
-    this.blastPointLight = new THREE.PointLight(0xff6b1a, 0, 24, 1.55);
+    // Zero-shadow transient blast shockwave flash light for explosive hazard barrels & grenades
+    this.blastPointLight = new THREE.PointLight(0xff7b29, 0, 34, 1.35);
     this.scene.add(this.blastPointLight);
 
     // Node Materials (triggers immediate repaint once photorealistic textures finish decoding)
@@ -596,6 +692,7 @@ export class SentinelsEngine {
         this.renderFrame();
       }
     });
+    this.remotePlayers = new RemotePlayerDirector(this.scene, this.mats);
 
     // Real-World Sun + Sky Hemisphere + Cool Back-Rim + Warm Ground GI Bounce Rig
     this.hemiLight = new THREE.HemisphereLight(0x8cc0ee, 0x6f583f, 0.92);
@@ -611,8 +708,9 @@ export class SentinelsEngine {
     this.keyLight.shadow.camera.right = 52;
     this.keyLight.shadow.camera.top = 52;
     this.keyLight.shadow.camera.bottom = -52;
-    this.keyLight.shadow.bias = -0.0004;
-    this.keyLight.shadow.normalBias = 0.025;
+    this.keyLight.shadow.bias = -0.0003;
+    this.keyLight.shadow.normalBias = 0.018;
+    this.keyLight.shadow.radius = 2.5;
     this.scene.add(this.keyLight);
 
     this.rimLight = new THREE.DirectionalLight(0x9bc4e8, 0.35);
@@ -677,12 +775,20 @@ export class SentinelsEngine {
       bombPlanted: this.bombPlanted,
       bombPlantedByPlayer: this.bombPlantedByPlayer,
       bombTimer: Math.round(this.bombTimer * 10) / 10,
+      flowMomentum: Math.round(this.flowState.momentum),
+      flowTier: this.flowState.tier,
+      reflexFocusReady: this.flowState.overdriveReady,
+      reflexFocusActive: this.flowState.reflexFocusActive,
+      finisherActive: this.finisherActive,
+      radioCommsKey: this.radioComms.activeKey,
       hostiles: this.enemies.map((e) => ({
         archetype: e.archetype,
         state: e.state,
         carrier: e.isObjectiveCarrier,
         plantProgress: Math.round(e.plantProgress * 100) / 100,
         alive: e.alive,
+        heavyShieldHp: e.heavyShieldHp ?? 0,
+        hasShieldMesh: Boolean(e.heavyShieldMesh),
         x: Math.round(e.x),
         z: Math.round(e.z),
       })),
@@ -768,6 +874,16 @@ export class SentinelsEngine {
     spawnParticles(this.vfxContext, x, y, z, count, colorHex, speed, sizeScale);
   }
 
+  private spawnExplosion(
+    x: number,
+    y: number,
+    z: number,
+    scale = 1.0,
+    kind: ExplosionKind = 'barrel'
+  ): void {
+    spawnExplosion(this.vfxContext, x, y, z, scale, kind);
+  }
+
   private spawnTracer(from: THREE.Vector3, to: THREE.Vector3, colorHex = 0x2dd4bf): void {
     spawnTracer(this.vfxContext, from, to, colorHex);
   }
@@ -797,6 +913,140 @@ export class SentinelsEngine {
     setLoadout(this.lifecycleContext, weaponId, loadout);
   }
 
+  public setWeaponSkin(weaponId: WeaponId, skinId: WeaponSkinId): void {
+    const clean = sanitizeWeaponSkinId(skinId);
+    if (this.weaponSkins[weaponId] === clean) return;
+    this.weaponSkins[weaponId] = clean;
+    if (this.getActiveWeaponId() === weaponId) {
+      this.rebuildViewmodel();
+    }
+  }
+
+  // --- Live Public Multiplayer Synchronization API ---
+  private remotePlayers!: RemotePlayerDirector;
+  private mpOnFire: ((weaponId: WeaponId) => void) | null = null;
+  private mpOnHitClaim: ((targetId: string, weaponId: WeaponId, isHeadshot: boolean) => void) | null = null;
+
+  public setMultiplayerCallbacks(
+    cbs: {
+      onFire?: (weaponId: WeaponId) => void;
+      onHitClaim?: (targetId: string, weaponId: WeaponId, isHeadshot: boolean) => void;
+    } | null
+  ): void {
+    this.mpOnFire = cbs?.onFire ?? null;
+    this.mpOnHitClaim = cbs?.onHitClaim ?? null;
+  }
+
+  public syncRemotePlayers(
+    localClientId: string | null,
+    localTeam: LobbyTeam,
+    players: RemotePlayerState[]
+  ): void {
+    this.remotePlayers.setLocalIdentity(localClientId, localTeam);
+    this.remotePlayers.syncRoster(players);
+  }
+
+  public triggerRemotePlayerFire(shooterId: string): void {
+    this.remotePlayers.triggerFireVisual(shooterId);
+  }
+
+  public clearRemotePlayers(): void {
+    this.remotePlayers.clear();
+  }
+
+  public getLocalMultiplayerPose(): ClientPoseDelta {
+    const speed = Math.hypot(this.vx, this.vz);
+    const activeWpn = this.getActiveWeaponId();
+    return {
+      x: Number(this.px.toFixed(2)),
+      y: Number(this.py.toFixed(2)),
+      z: Number(this.pz.toFixed(2)),
+      yaw: Number(this.yaw.toFixed(3)),
+      pitch: Number(this.pitch.toFixed(3)),
+      moveBlend: Math.min(1.2, Number((speed / 6.2).toFixed(2))),
+      aimBlend: this.mouseAdsHeld ? 1 : 0.35,
+      crouchBlend: this.isCrouching ? 1 : 0,
+      weaponId: activeWpn,
+      skinId: this.weaponSkins[activeWpn] ?? 'otuken_steel',
+    };
+  }
+
+  public pushMultiplayerElim(entry: {
+    killer: string;
+    victim: string;
+    weaponId: WeaponId;
+    headshot: boolean;
+    isPlayerKiller: boolean;
+  }): void {
+    const weaponCfg = WEAPONS[entry.weaponId] ?? WEAPONS.mpt76x;
+    this.killFeed.unshift({
+      id: this.killFeedSeq++,
+      killer: entry.killer,
+      victim: entry.victim,
+      weaponKey: weaponCfg.nameKey,
+      headshot: entry.headshot,
+      isPlayerKiller: entry.isPlayerKiller,
+      timestamp: this.matchElapsed,
+    });
+    if (this.killFeed.length > 5) this.killFeed.pop();
+    if (entry.isPlayerKiller) {
+      this.hitmarkerTimer = 0.28;
+      this.hitmarkerType = 'kill';
+      this.audio.playHitmarker(entry.headshot, true);
+    }
+    this.pushHudSnapshot();
+  }
+
+  public applyMultiplayerServerHit(remainingHp: number, remainingArmor: number, isHeadshot: boolean): void {
+    if (this.phase !== 'playing') return;
+    this.hp = Math.max(0, Math.min(this.maxHp, remainingHp));
+    this.armor = Math.max(0, Math.min(100, remainingArmor));
+    this.damageFlash = Math.min(1, this.damageFlash + (isHeadshot ? 0.85 : 0.45));
+    this.audio.playHitmarker(isHeadshot, remainingHp <= 0);
+    this.pushHudSnapshot();
+  }
+
+  public applyMultiplayerRespawn(x: number, y: number, z: number, hp: number, armor: number): void {
+    this.px = x;
+    this.py = y;
+    this.pz = z;
+    this.vx = 0;
+    this.vy = 0;
+    this.vz = 0;
+    this.hp = Math.max(1, Math.min(this.maxHp, hp));
+    this.armor = Math.max(0, Math.min(100, armor));
+    this.reloading = false;
+    this.plateTimer = 0;
+    this.slideTimer = 0;
+    this.ziplineActive = false;
+    this.finisherActive = false;
+    this.finisherTimer = 0;
+    this.finisherProgress = 0;
+    this.finisherTargetId = null;
+    this.damageFlash = 0;
+    this.flashBlind = 0;
+    this.pushHudSnapshot();
+  }
+
+  private getRemoteHostileHitMeshes(): THREE.Object3D[] {
+    return this.remotePlayers ? this.remotePlayers.getHostileHitMeshes() : [];
+  }
+
+  private onMultiplayerFire(weaponId: WeaponId): void {
+    this.mpOnFire?.(weaponId);
+  }
+
+  private onMultiplayerHitClaim(targetId: string, weaponId: WeaponId, isHeadshot: boolean): void {
+    this.hitmarkerTimer = 0.22;
+    this.hitmarkerType = isHeadshot ? 'head' : 'body';
+    this.audio.playHitmarker(isHeadshot, false);
+    this.mpOnHitClaim?.(targetId, weaponId, isHeadshot);
+  }
+
+  private updateRemotePlayers(dt: number): void {
+    this.remotePlayers?.update(dt, this.matchElapsed);
+  }
+
   public setMuted(muted: boolean): void {
     setMuted(this.lifecycleContext, muted);
   }
@@ -805,8 +1055,149 @@ export class SentinelsEngine {
     playUiClick(this.lifecycleContext);
   }
 
+  // --- Mobile Touch, 4-Finger Claw & Gyroscope Input API (AND-02 / IOS-02) ---
+  public setTouchMove(right: number, forward: number): void {
+    this.touchMoveRight = THREE.MathUtils.clamp(Number.isFinite(right) ? right : 0, -1, 1);
+    this.touchMoveForward = THREE.MathUtils.clamp(Number.isFinite(forward) ? forward : 0, -1, 1);
+  }
+
+  public applyTouchLook(dxPx: number, dyPx: number, sensitivityScale = 1.0): void {
+    if (this.phase !== 'playing' || this.buyMenuOpen || this.hp <= 0) return;
+    const combinedSens = sensitivityScale * (this.sensitivityMultiplier ?? 1.0);
+    const { dYaw, dPitch } = computeTouchLookDelta(dxPx, dyPx, this.mouseAdsHeld, combinedSens);
+    this.yaw += dYaw;
+    this.pitch = THREE.MathUtils.clamp(this.pitch + dPitch, -Math.PI * 0.44, Math.PI * 0.44);
+    this.frameLookDeltaYaw += dYaw;
+    this.frameLookDeltaPitch += dPitch;
+  }
+
+  public applyGyroDelta(dYawRad: number, dPitchRad: number): void {
+    if (this.phase !== 'playing' || this.buyMenuOpen || this.hp <= 0) return;
+    if (!Number.isFinite(dYawRad) || !Number.isFinite(dPitchRad)) return;
+    this.yaw += dYawRad;
+    this.pitch = THREE.MathUtils.clamp(this.pitch + dPitchRad, -Math.PI * 0.44, Math.PI * 0.44);
+    this.frameLookDeltaYaw += dYawRad;
+    this.frameLookDeltaPitch += dPitchRad;
+  }
+
+  public setTouchFire(active: boolean): void {
+    if (this.phase !== 'playing' || this.buyMenuOpen || this.hp <= 0) {
+      this.mouseFireHeld = false;
+      return;
+    }
+    this.audio.unlock();
+    const buyPhaseLocked = this.mode === 'otuken_5v5' && this.roundPhase === 'buy';
+    if (active && !buyPhaseLocked) {
+      this.mouseFireHeld = true;
+      this.tryFireWeapon(true);
+    } else {
+      this.mouseFireHeld = false;
+    }
+  }
+
+  public setTouchAds(active: boolean): void {
+    if (this.phase !== 'playing' || this.buyMenuOpen || this.hp <= 0) {
+      this.mouseAdsHeld = false;
+      return;
+    }
+    this.mouseAdsHeld = active;
+    if (active) {
+      this.inspectTimer = 0;
+    }
+    this.pushHudSnapshot();
+  }
+
+  public triggerTouchAction(action: MobileTouchAction): void {
+    if (this.phase !== 'playing' || this.buyMenuOpen || this.hp <= 0) return;
+    this.audio.unlock();
+    const buyPhaseLocked = this.mode === 'otuken_5v5' && this.roundPhase === 'buy';
+
+    switch (action) {
+      case 'jump':
+        if (!buyPhaseLocked) this.jumpBufferTimer = 0.14;
+        break;
+      case 'reload':
+        this.startReload();
+        break;
+      case 'slide':
+        if (!buyPhaseLocked) this.tryStartSlide();
+        break;
+      case 'crouch':
+        this.crouchToggle = !this.crouchToggle;
+        break;
+      case 'ability':
+        if (!buyPhaseLocked) this.triggerOperatorAbility();
+        break;
+      case 'smoke':
+        if (!buyPhaseLocked) this.throwVolumetricSmoke();
+        break;
+      case 'flash':
+        if (!buyPhaseLocked) this.throwFlashbang();
+        break;
+      case 'plate':
+        this.equipArmorPlate();
+        break;
+      case 'ping':
+        this.triggerTacticalPing();
+        break;
+      case 'finisher':
+        if (!buyPhaseLocked) this.tryStartFinisher(false);
+        break;
+      case 'focus':
+        if (!buyPhaseLocked) this.tryActivateReflexFocus();
+        break;
+      case 'switch_weapon': {
+        const nextSlot = this.activeSlot === 1 ? 2 : this.activeSlot === 2 ? 3 : 1;
+        this.switchSlot(nextSlot);
+        break;
+      }
+      case 'camera':
+        if (GAME_MODES[this.mode].allowTpp) {
+          this.cameraMode = this.cameraMode === 'fpp' ? 'tpp' : 'fpp';
+          if (this.tppAvatar) this.tppAvatar.visible = this.cameraMode === 'tpp';
+          this.weaponMount.visible = this.cameraMode === 'fpp';
+          this.pushHudSnapshot();
+        }
+        break;
+    }
+  }
+
   public setGraphicsSettings(partial: Partial<GraphicsSettings>): void {
     setGraphicsSettings(this.lifecycleContext, partial);
+  }
+
+  public setAdaptiveMobileDrs(enabled: boolean): void {
+    this.mobileDrs = createMobileDrsState({
+      enabled,
+      targetFps: 60,
+      minScale: 0.65,
+      maxScale: this.graphicsSettings.renderScale,
+      initialScale: this.graphicsSettings.renderScale,
+    });
+  }
+
+  public setCombatSettings(settings: PlayerCombatSettings): void {
+    const clean = sanitizeCombatSettings(settings);
+    this.sensitivityMultiplier = clean.sensitivity;
+    this.baseFov = clean.baseFov;
+    this.botDifficulty = clean.botDifficulty;
+    const prevAlliesEnabled = this.alliesEnabled;
+    this.alliesEnabled = clean.alliesEnabled;
+    this.audio.setMusicEnabled(clean.musicEnabled);
+
+    if (prevAlliesEnabled !== this.alliesEnabled && (this.phase === 'playing' || this.phase === 'paused')) {
+      if (!this.alliesEnabled) {
+        clearAllies({
+          allies: this.allies,
+          scene: this.scene,
+          disposeObject3D: (r) => this.disposeObject3D(r),
+        });
+      } else if (this.allies.length === 0) {
+        const count = getAlliedSquadCount(this.mode, true);
+        if (count > 0) this.spawnAllies(count);
+      }
+      this.pushHudSnapshot();
+    }
   }
 
   public setBuyMenuOpen(open: boolean): void {
@@ -978,27 +1369,51 @@ export class SentinelsEngine {
     speed: number,
     damage: number,
     headshotMult: number,
-    fromPlayer: boolean
+    fromPlayer: boolean,
+    weaponId?: WeaponId,
+    remainingWallbangs = 0,
+    countAsShotHit = true
   ): void {
-    spawnProjectile(this.combatContext, origin, dir, speed, damage, headshotMult, fromPlayer);
+    spawnProjectile(
+      this.combatContext,
+      origin,
+      dir,
+      speed,
+      damage,
+      headshotMult,
+      fromPlayer,
+      weaponId,
+      remainingWallbangs,
+      countAsShotHit
+    );
   }
 
   private applyDamageToEnemy(
     enemy: EnemyActor,
     dmg: number,
     headshot: boolean,
-    weaponId: WeaponId
+    weaponId: WeaponId,
+    countAsShotHit = true,
+    opts?: { isExplosive?: boolean; isFinisher?: boolean }
   ): void {
-    applyDamageToEnemy(this.combatContext, enemy, dmg, headshot, weaponId);
+    applyDamageToEnemy(this.combatContext, enemy, dmg, headshot, weaponId, countAsShotHit, opts);
   }
 
   private applyDamageToPlayer(
     amount: number,
     isExplosive = false,
     attackerX?: number,
-    attackerZ?: number
+    attackerZ?: number,
+    bypassDefenses = false
   ): void {
-    applyDamageToPlayer(this.combatContext, amount, isExplosive, attackerX, attackerZ);
+    applyDamageToPlayer(
+      this.combatContext,
+      amount,
+      isExplosive,
+      attackerX,
+      attackerZ,
+      bypassDefenses
+    );
   }
 
   private applyDamageToTurret(amount: number): void {
@@ -1006,20 +1421,20 @@ export class SentinelsEngine {
   }
 
   /**
-   * Segment test used by the deployed turret so it cannot fire through walls.
-   * Cheap by design: a single ray against the arena's shootable meshes, the same set the
-   * player's own shots collide with.
+   * 3D segment test used by turrets and explosive barrels so damage/fire cannot pass through walls.
    */
   private hasLineOfSight(
     fromX: number,
     fromZ: number,
     toX: number,
     toZ: number,
-    distance: number
+    distance: number,
+    fromY = 0.9,
+    toY = 1.15
   ): boolean {
     if (!this.arena || distance <= 0) return true;
-    _v1.set(fromX, 0.9, fromZ);
-    _v2.set(toX, 1.15, toZ);
+    _v1.set(fromX, fromY, fromZ);
+    _v2.set(toX, toY, toZ);
     _v3.copy(_v2).sub(_v1).normalize();
     this.raycaster.set(_v1, _v3);
     this.raycaster.far = distance;
@@ -1095,9 +1510,188 @@ export class SentinelsEngine {
     spawnPlantedCore(this.modeContext, x, z, false);
   }
 
+  /** Hostile defender finished defusing a player-planted Data Core -> enemy round win. */
+  private completeEnemyDefuse(): void {
+    this.finishOtukenRound(false, true);
+  }
+
   /** True on odd rounds: the player attacks and may plant. See rules.ts. */
   private get isPlayerAttackingRound(): boolean {
     return isPlayerAttackingRound(this.economy.roundNumber);
+  }
+
+  private get reflexFocusActive(): boolean {
+    return this.flowState.reflexFocusActive;
+  }
+
+  private triggerRadioComms(event: RadioCommsEvent): void {
+    dispatchRadioComms(this.radioComms, event, this.matchElapsed);
+  }
+
+  private tryActivateReflexFocus(): boolean {
+    if (this.phase !== 'playing' || this.hp <= 0 || this.finisherActive) return false;
+    if (!activateReflexFocus(this.flowState)) return false;
+    this.audio.playReflexFocus(true);
+    this.dynamicChromaticKick = Math.min(0.18, this.dynamicChromaticKick + 0.14);
+    this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.18);
+    this.triggerRadioComms('focus_active');
+    this.pushHudSnapshot();
+    return true;
+  }
+
+  private tryStartFinisher(fromInteractKey = false): boolean {
+    if (
+      this.phase !== 'playing' ||
+      this.hp <= 0 ||
+      this.finisherActive ||
+      this.ziplineActive ||
+      (this.mode === 'otuken_5v5' && (this.roundPhase === 'buy' || this.roundPhase === 'end'))
+    ) {
+      return false;
+    }
+    if (fromInteractKey) {
+      // Never hijack [E] when an objective/zipline/crate/defuse prompt is active
+      if (this.getInteractPromptKey() !== null) return false;
+    }
+
+    const cand = findFinisherCandidate(
+      { x: this.px, y: this.py, z: this.pz, yaw: this.yaw },
+      this.enemies.map((e) => ({
+        id: e.id,
+        callsign: e.callsign,
+        archetype: e.archetype,
+        x: e.x,
+        y: e.y,
+        z: e.z,
+        yaw: e.yaw,
+        hp: e.hp,
+        maxHp: e.maxHp,
+        alive: e.alive,
+        stunTimer: e.stunTimer,
+        shieldBroken: e.heavyShieldBroken,
+      }))
+    );
+    if (!cand) return false;
+
+    const target = this.enemies.find((e) => e.id === cand.enemyId && e.alive);
+    if (!target) return false;
+    if (
+      !this.hasLineOfSight(
+        this.px,
+        this.pz,
+        target.x,
+        target.z,
+        cand.distance,
+        this.py + 1.25,
+        target.y + 1.15
+      )
+    ) {
+      return false;
+    }
+
+    this.finisherActive = true;
+    this.finisherTimer = FINISHER_DURATION_SEC;
+    this.finisherProgress = 0;
+    this.finisherTargetId = target.id;
+    this.finisherStrikeDone = false;
+    this.finisherPrevSlot = this.activeSlot;
+    this.finisherStartPos.set(this.px, this.py, this.pz);
+
+    // Lunge to 1.05m in front of target (avoiding clipping into walls)
+    const dx = this.px - target.x;
+    const dz = this.pz - target.z;
+    const len = Math.max(0.1, Math.hypot(dx, dz));
+    const desiredX = target.x + (dx / len) * 1.05;
+    const desiredZ = target.z + (dz / len) * 1.05;
+    if (!this.collidesPoint(desiredX, desiredZ, 0.45, this.py)) {
+      this.finisherEndPos.set(desiredX, this.py, desiredZ);
+    } else {
+      this.finisherEndPos.set(this.px, this.py, this.pz);
+    }
+
+    // Lock target briefly during blade execution & draw Kama
+    target.stunTimer = Math.max(target.stunTimer, FINISHER_DURATION_SEC + 0.15);
+    target.telegraphLaser.visible = false;
+    this.reloading = false;
+    this.plateTimer = 0;
+    this.slideTimer = 0;
+    this.mouseAdsHeld = false;
+    if (this.activeSlot !== 3) {
+      switchSlot(this.weaponsContext, 3);
+    }
+    this.meleeSlashTimer = this.meleeSlashDuration;
+    this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.22);
+    this.audio.playFinisherExecute();
+    this.pushHudSnapshot();
+    return true;
+  }
+
+  private stepFinisher(dt: number): void {
+    if (!this.finisherActive) return;
+    const target = this.enemies.find((e) => e.id === this.finisherTargetId);
+    // If target was eliminated mid-lunge (e.g. by ally bot or hazard barrel), abort cleanly
+    if (!this.finisherStrikeDone && (!target || !target.alive)) {
+      this.finisherActive = false;
+      this.finisherTimer = 0;
+      this.finisherProgress = 0;
+      this.finisherTargetId = null;
+      if (this.finisherPrevSlot !== 3) {
+        switchSlot(this.weaponsContext, this.finisherPrevSlot);
+      }
+      this.pushHudSnapshot();
+      return;
+    }
+
+    this.finisherTimer = Math.max(0, this.finisherTimer - dt);
+    this.finisherProgress = 1 - this.finisherTimer / FINISHER_DURATION_SEC;
+
+    const curve = computeFinisherCameraCurve(this.finisherProgress);
+    this.px = THREE.MathUtils.lerp(this.finisherStartPos.x, this.finisherEndPos.x, curve.lungeT);
+    this.pz = THREE.MathUtils.lerp(this.finisherStartPos.z, this.finisherEndPos.z, curve.lungeT);
+    this.vx = 0;
+    this.vz = 0;
+
+    if (target) {
+      const lookYaw = Math.atan2(-(target.x - this.px), -(target.z - this.pz));
+      // Smoothly wrap angular delta into [-PI, PI]
+      let diff = lookYaw - this.yaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      this.yaw += diff * Math.min(1, dt * 16);
+      this.pitch = THREE.MathUtils.damp(this.pitch, -0.05, 14, dt);
+    }
+
+    if (this.finisherProgress >= FINISHER_STRIKE_T && !this.finisherStrikeDone) {
+      this.finisherStrikeDone = true;
+      if (target && target.alive) {
+        applyDamageToEnemy(
+          this.combatContext,
+          target,
+          target.hp + 999,
+          false,
+          'kama',
+          false,
+          { isFinisher: true }
+        );
+        // Siphon vitals on successful close-quarters execution
+        this.hp = Math.min(this.maxHp, this.hp + FINISHER_HP_SIPHON);
+        this.armor = Math.min(this.maxArmor, this.armor + FINISHER_ARMOR_SIPHON);
+        this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.36);
+        this.dynamicChromaticKick = Math.min(0.18, this.dynamicChromaticKick + 0.14);
+        this.triggerRadioComms('finisher');
+        this.pushHudSnapshot();
+      }
+    }
+
+    if (this.finisherTimer <= 0) {
+      this.finisherActive = false;
+      this.finisherProgress = 0;
+      this.finisherTargetId = null;
+      if (this.finisherPrevSlot !== 3) {
+        switchSlot(this.weaponsContext, this.finisherPrevSlot);
+      }
+      this.pushHudSnapshot();
+    }
   }
 
   /**
@@ -1118,6 +1712,41 @@ export class SentinelsEngine {
 
   private updateProjectiles(dt: number): void {
     updateProjectiles(this.combatContext, dt);
+  }
+
+  private spawnAllies(count: number): void {
+    spawnAllies(this.allyContext, count);
+  }
+
+  private updateAllies(dt: number): void {
+    updateAllies(this.allyContext, dt);
+  }
+
+  private damageAlly(ally: AllyActor, amount: number, attackerCallsign?: string): void {
+    damageAlly(this.allyContext, ally, amount, attackerCallsign);
+  }
+
+  private get allyContext(): AllyDirectorContext {
+    return this as unknown as AllyDirectorContext;
+  }
+
+  private spawnEnemyGrenade(
+    fromX: number,
+    fromY: number,
+    fromZ: number,
+    targetX: number,
+    targetY: number,
+    targetZ: number
+  ): void {
+    spawnEnemyGrenade(this.grenadeContext, fromX, fromY, fromZ, targetX, targetY, targetZ);
+  }
+
+  private updateEnemyGrenades(dt: number): void {
+    updateEnemyGrenades(this.grenadeContext, dt);
+  }
+
+  private get grenadeContext(): EnemyGrenadeContext {
+    return this as unknown as EnemyGrenadeContext;
   }
 
   /**
@@ -1168,12 +1797,21 @@ export class SentinelsEngine {
     const rawDt = Math.max(0.001, (now - this.lastTimeMs) / 1000);
     this.lastTimeMs = now;
 
+    if (this.phase === 'playing' && this.mobileDrs.enabled) {
+      const drsStep = stepMobileDrs(this.mobileDrs, rawDt);
+      this.mobileDrs = drsStep.nextState;
+      if (drsStep.scaleChanged) {
+        this.setGraphicsSettings({ renderScale: drsStep.recommendedScale });
+      }
+    }
+
     this.update(rawDt);
     this.renderFrame();
     this.scheduleNextFrame();
   };
 
   public dispose(): void {
+    this.remotePlayers?.clear();
     dispose(this.teardownContext);
   }
 

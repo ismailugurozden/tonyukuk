@@ -44,10 +44,19 @@ import {
   createInactivePing,
   type ActivePingState,
 } from './tacticalPing';
+import {
+  createFlowState,
+  createRadioCommsState,
+  HEAVY_SHIELD_MAX_HP,
+  type FlowState,
+  type RadioCommsState,
+  type StyleMedalSpec,
+} from './actionCombat';
 
 import type {
   ComputedWeaponStats,
   EnemyArchetype,
+  FireMode,
   GameModeId,
   GamePhase,
   KillFeedEntry,
@@ -59,9 +68,11 @@ import type {
 } from './types';
 
 import type {
+  ActiveEnemyGrenade,
   ActiveProjectile,
   ActiveSmoke,
   ActiveTurret,
+  AllyActor,
   DebrisPiece,
   EnemyActor,
   EngineCallbacks,
@@ -69,6 +80,9 @@ import type {
   HazardBarrelRuntime,
   ShellSlot,
 } from './engineTypes';
+import { clearEnemyGrenades } from './enemyGrenadesRuntime';
+import { clearAllies } from './allyDirector';
+import { getAlliedSquadCount } from './botDifficulty';
 import {
   _dir,
   _forward,
@@ -93,6 +107,10 @@ import {
   type HazardBarrelContext,
 } from './hazardBarrels';
 
+import {
+  clearExplosionEffects,
+  type ExplosionSlot,
+} from './vfxParticles';
 import {
   cycleActiveFireMode,
   getActiveFireMode,
@@ -134,6 +152,8 @@ export interface MatchContext {
   bombPlanted: boolean;
   bombPlantedByPlayer: boolean;
   bombTimer: any;
+  bombX?: number;
+  bombZ?: number;
   bounceLight: any;
   breathHold: BreathHoldState;
   burstRemaining: number;
@@ -148,17 +168,41 @@ export interface MatchContext {
   damOpened: boolean;
   damageDealt: number;
   damageDirAlpha: number;
+  damageFlash?: number;
   debrisPieces: DebrisPiece[];
   decalCursor: number;
   decalMesh: any;
   decalPoolSize: number;
+  explosionPool?: ExplosionSlot[];
+  scorchMesh?: THREE.InstancedMesh;
+  scorchCursor?: number;
   defeatDelayTimer: number;
+  adrenalineTimer?: number;
+  allies?: AllyActor[];
+  alliesEnabled?: boolean;
+  drawTimer?: number;
   economy: RoundEconomyState;
   eliminations: number;
   enemies: EnemyActor[];
+  enemyGrenades?: ActiveEnemyGrenade[];
+  enemyGrenadeCooldown?: number;
   enemyScore: number;
   extractProgress: number;
+  fireModeByWeapon?: Partial<Record<WeaponId, FireMode>>;
+  flashBlind?: number;
   flashesCount: number;
+  flashlightCone?: THREE.Mesh;
+  flashlightOn?: boolean;
+  flashlightSpot?: THREE.SpotLight;
+  flowState?: FlowState;
+  activeStyleMedal?: StyleMedalSpec | null;
+  styleMedalTimer?: number;
+  finalKillSlowMoTimer?: number;
+  finisherActive?: boolean;
+  finisherTimer?: number;
+  finisherProgress?: number;
+  finisherTargetId?: string | null;
+  radioComms?: RadioCommsState;
   graphicsSettings: GraphicsSettings;
   hazardBarrels: HazardBarrelRuntime[];
   headshots: number;
@@ -174,6 +218,7 @@ export interface MatchContext {
   killFeed: KillFeedEntry[];
   laserBeamMesh: any;
   laserDotMesh: any;
+  laserOn?: boolean;
   loadouts: Record<WeaponId, WeaponLoadout>;
   matchElapsed: number;
   mats: MaterialLibrary;
@@ -202,8 +247,11 @@ export interface MatchContext {
   powerOut: boolean;
   powerTimer: number;
   ppAoStrength: ReturnType<typeof uniform>;
+  ppBaseGrain: number;
   ppBloomMix: ReturnType<typeof uniform>;
   ppChromaticStrength: ReturnType<typeof uniform>;
+  ppDesaturation: ReturnType<typeof uniform>;
+  ppGrainStrength: ReturnType<typeof uniform>;
   ppVignetteStrength: ReturnType<typeof uniform>;
   primaryWeaponId: WeaponId;
   projectiles: ActiveProjectile[];
@@ -224,10 +272,14 @@ export interface MatchContext {
   shellPool: ShellSlot[];
   shieldHp: number;
   shieldMesh: THREE.Mesh | null;
+  shotIndexInSpray?: number;
   shotsFired: number;
   shotsHit: number;
   sky: any;
+  slideCooldown?: number;
+  slideTimer?: number;
   smokesCount: number;
+  sprayResetTimer?: number;
   suppression: number;
   timeSinceLastKill: number;
   tppAvatar: THREE.Group | null;
@@ -237,6 +289,7 @@ export interface MatchContext {
   vx: number;
   vy: number;
   vz: number;
+  weaponSprayState?: Partial<Record<WeaponId, { barrelHeat: number; shotIndex: number }>>;
   yaw: number;
   ziplineActive: boolean;
 
@@ -248,6 +301,7 @@ export interface MatchContext {
   rebuildDynamicSkyEnvironment(sc: ArenaSkyConfig, sunDir: THREE.Vector3): void;
   rebuildViewmodel(): void;
   renderFrame(): void;
+  spawnAllies?(count: number): void;
   spawnHazardBarrels(): void;
   updateCameraRig(dt: number): void;
 }
@@ -283,17 +337,54 @@ export function setOperator(ctx: MatchContext, operatorId: OperatorId): void {
     ctx.pushHudSnapshot();
   }
 
-export function setPrimaryWeapon(ctx: MatchContext, weaponId: WeaponId): void {
+export function setPrimaryWeapon(
+    ctx: MatchContext,
+    weaponId: WeaponId,
+    fromPurchase = false
+  ): void {
+    // In Otuken 5v5, primary weapons belong to the round economy: Gunsmith cannot hand out
+    // expensive weapons (e.g. Bora-338) for free mid-match.
+    if (ctx.phase !== 'title' && ctx.mode === 'otuken_5v5' && !fromPurchase) {
+      return;
+    }
+    const prevWeaponId = ctx.primaryWeaponId;
+    const swappedActivePrimary = ctx.activeSlot === 1 && prevWeaponId !== weaponId;
+    if (swappedActivePrimary && ctx.weaponSprayState) {
+      ctx.weaponSprayState[prevWeaponId] = {
+        barrelHeat: ctx.barrelHeat ?? 0,
+        shotIndex: ctx.shotIndexInSpray ?? 0,
+      };
+    }
+
     ctx.primaryWeaponId = weaponId;
     // Refill from freshly derived stats. Reading through the cache here gave a returning
     // weapon its stale magazine size if the loadout had changed since it was last equipped.
     ctx.cachedWeaponStats.delete(weaponId);
     const stats = ctx.getWeaponStats(weaponId);
-    ctx.ammoByWeapon[weaponId] = {
-      mag: stats.magSize,
-      reserve: WEAPONS[weaponId].reserveMax,
-    };
+    if (ctx.phase === 'title' || fromPurchase || !ctx.ammoByWeapon[weaponId]) {
+      ctx.ammoByWeapon[weaponId] = {
+        mag: stats.magSize,
+        reserve: WEAPONS[weaponId].reserveMax,
+      };
+      if (fromPurchase && ctx.weaponSprayState) {
+        delete ctx.weaponSprayState[weaponId];
+      }
+    } else {
+      ctx.ammoByWeapon[weaponId].mag = Math.min(ctx.ammoByWeapon[weaponId].mag, stats.magSize);
+      ctx.ammoByWeapon[weaponId].reserve = Math.min(
+        ctx.ammoByWeapon[weaponId].reserve,
+        WEAPONS[weaponId].reserveMax
+      );
+    }
     if (ctx.activeSlot === 1) {
+      if (swappedActivePrimary || fromPurchase) {
+        ctx.reloading = false;
+        ctx.burstRemaining = 0;
+        ctx.inspectTimer = 0;
+        const nextSpray = ctx.weaponSprayState?.[weaponId];
+        ctx.barrelHeat = nextSpray?.barrelHeat ?? 0;
+        ctx.shotIndexInSpray = nextSpray?.shotIndex ?? 0;
+      }
       ctx.rebuildViewmodel();
     }
     ctx.pushHudSnapshot();
@@ -303,11 +394,21 @@ export function setLoadout(ctx: MatchContext, weaponId: WeaponId, loadout: Weapo
     ctx.loadouts[weaponId] = { ...loadout };
     ctx.cachedWeaponStats.delete(weaponId);
     const stats = ctx.getWeaponStats(weaponId);
-    ctx.ammoByWeapon[weaponId] = {
-      mag: stats.magSize,
-      reserve: WEAPONS[weaponId].reserveMax,
-    };
+    const existing = ctx.ammoByWeapon[weaponId];
+    if (ctx.phase === 'title' || !existing) {
+      ctx.ammoByWeapon[weaponId] = {
+        mag: stats.magSize,
+        reserve: WEAPONS[weaponId].reserveMax,
+      };
+    } else {
+      // Mid-match attachment swap must never grant a free full magazine/reserve refill!
+      existing.mag = Math.min(existing.mag, stats.magSize);
+      existing.reserve = Math.min(existing.reserve, WEAPONS[weaponId].reserveMax);
+    }
     if (ctx.getActiveWeaponId() === weaponId) {
+      if (ctx.reloading && ctx.ammoByWeapon[weaponId].mag >= stats.magSize) {
+        ctx.reloading = false;
+      }
       ctx.rebuildViewmodel();
     }
     ctx.pushHudSnapshot();
@@ -340,8 +441,11 @@ export function setGraphicsSettings(ctx: MatchContext, partial: Partial<Graphics
     // every frame with a hard-coded base.
     ctx.ppBaseChromatic = quality === 'ultra' ? 0.055 : 0.0;
     ctx.ppBaseVignette = quality !== 'balanced' ? 0.58 : 0.0;
+    ctx.ppBaseGrain = quality !== 'balanced' ? 0.026 : 0.0;
     ctx.ppChromaticStrength.value = ctx.ppBaseChromatic;
     ctx.ppVignetteStrength.value = ctx.ppBaseVignette;
+    ctx.ppGrainStrength.value = ctx.ppBaseGrain;
+    if (quality === 'balanced') ctx.ppDesaturation.value = 0;
     ctx.keyLight.castShadow = !ctx.isSoftwareGl && quality !== 'balanced';
     if (ctx.arena) {
       ctx.arena.godRayGroup.visible = volumetrics && !ctx.powerOut;
@@ -383,9 +487,22 @@ export function purchaseItem(ctx: MatchContext, itemId: string): boolean {
     const cost = prices[itemId];
     if (cost === undefined || ctx.economy.credits < cost) return false;
 
+    // Guard against silently charging credits for already-owned, downgraded, or capped items
+    if (itemId in WEAPONS && ctx.primaryWeaponId === itemId) return false;
+    if (
+      itemId === 'armor_lv2' &&
+      (ctx.economy.armorTier >= 4 || (ctx.economy.armorTier >= 2 && ctx.armor >= 50))
+    ) {
+      return false;
+    }
+    if (itemId === 'armor_lv4' && ctx.economy.armorTier >= 4 && ctx.armor >= 100) return false;
+    if (itemId === 'defuse_kit' && ctx.economy.hasDefuseKit) return false;
+    if (itemId === 'smoke' && ctx.smokesCount >= 3) return false;
+    if (itemId === 'flash' && ctx.flashesCount >= 3) return false;
+
     ctx.economy.credits -= cost;
     if (itemId in WEAPONS) {
-      setPrimaryWeapon(ctx, itemId as WeaponId);
+      setPrimaryWeapon(ctx, itemId as WeaponId, true);
       ctx.activeSlot = 1;
       ctx.rebuildViewmodel();
     } else if (itemId === 'armor_lv2') {
@@ -420,7 +537,7 @@ export function startMatch(ctx: MatchContext): void {
     ctx.buyMenuOpen = false;
     ctx.callbacks.onBuyMenuToggle(false);
 
-    // Reset full match stats
+    // Reset full match stats, consumables, tactical toggles, and weapon spray state
     ctx.eliminations = 0;
     ctx.roundElims = 0;
     ctx.headshots = 0;
@@ -431,6 +548,32 @@ export function startMatch(ctx: MatchContext): void {
     ctx.playerScore = 0;
     ctx.enemyScore = 0;
     ctx.matchElapsed = 0;
+    ctx.smokesCount = 2;
+    ctx.flashesCount = 1;
+    ctx.platesCount = 2;
+    ctx.activeSlot = 1;
+    ctx.cameraMode = 'fpp';
+    if (ctx.flashlightOn !== undefined) ctx.flashlightOn = false;
+    if (ctx.flashlightSpot) ctx.flashlightSpot.intensity = 0;
+    if (ctx.flashlightCone) ctx.flashlightCone.visible = false;
+    if (ctx.laserOn !== undefined) ctx.laserOn = false;
+    if (ctx.fireModeByWeapon) ctx.fireModeByWeapon = {};
+    if (ctx.weaponSprayState) ctx.weaponSprayState = {};
+    if (ctx.shotIndexInSpray !== undefined) ctx.shotIndexInSpray = 0;
+    if (ctx.sprayResetTimer !== undefined) ctx.sprayResetTimer = 0;
+    if (ctx.slideTimer !== undefined) ctx.slideTimer = 0;
+    if (ctx.slideCooldown !== undefined) ctx.slideCooldown = 0;
+    if (ctx.flashBlind !== undefined) ctx.flashBlind = 0;
+    if (ctx.damageFlash !== undefined) ctx.damageFlash = 0;
+    if (ctx.flowState !== undefined) ctx.flowState = createFlowState();
+    if (ctx.activeStyleMedal !== undefined) ctx.activeStyleMedal = null;
+    if (ctx.styleMedalTimer !== undefined) ctx.styleMedalTimer = 0;
+    if (ctx.finalKillSlowMoTimer !== undefined) ctx.finalKillSlowMoTimer = 0;
+    if (ctx.finisherActive !== undefined) ctx.finisherActive = false;
+    if (ctx.finisherTimer !== undefined) ctx.finisherTimer = 0;
+    if (ctx.finisherProgress !== undefined) ctx.finisherProgress = 0;
+    if (ctx.finisherTargetId !== undefined) ctx.finisherTargetId = null;
+    if (ctx.radioComms !== undefined) ctx.radioComms = createRadioCommsState();
     ctx.usedStreaks.clear();
     ctx.killFeed = [];
     ctx.economy = {
@@ -442,14 +585,21 @@ export function startMatch(ctx: MatchContext): void {
       hasDefuseKit: false,
       armorTier: 2,
     };
+    if (ctx.mode === 'otuken_5v5') {
+      ctx.primaryWeaponId = 'mpt76x';
+    }
 
     loadArenaForMode(ctx, ctx.mode);
     startRoundOrSession(ctx, true);
+    const wmStart = (ctx as { weaponMount?: { visible: boolean } }).weaponMount;
+    if (wmStart) wmStart.visible = ctx.cameraMode === 'fpp';
     ctx.camera.rotation.set(0, 0, 0);
     ctx.updateCameraRig(0.016);
     ctx.renderFrame();
 
     ctx.phase = 'playing';
+    const wm = (ctx as { weaponMount?: { visible: boolean } }).weaponMount;
+    if (wm) wm.visible = ctx.cameraMode === 'fpp';
     ctx.audio.setAmbientPaused(false);
     document.body.dataset.state = 'playing';
     ctx.callbacks.onPhaseChange('playing');
@@ -521,6 +671,22 @@ export function clearDynamicWorldObjects(ctx: MatchContext): void {
     }
     ctx.activeSmokes = [];
 
+    if (ctx.enemyGrenades) {
+      clearEnemyGrenades({
+        enemyGrenades: ctx.enemyGrenades,
+        scene: ctx.scene,
+        disposeObject3D: (r) => ctx.disposeObject3D(r),
+      });
+    }
+
+    if (ctx.allies) {
+      clearAllies({
+        allies: ctx.allies,
+        scene: ctx.scene,
+        disposeObject3D: (r) => ctx.disposeObject3D(r),
+      });
+    }
+
     if (ctx.shellMesh && ctx.shellPool.length > 0) {
       _mat4.makeScale(0, 0, 0);
       for (let i = 0; i < ctx.shellPool.length; i++) {
@@ -561,6 +727,7 @@ export function clearDynamicWorldObjects(ctx: MatchContext): void {
     if (ctx.blastPointLight) {
       ctx.blastPointLight.intensity = 0;
     }
+    clearExplosionEffects(ctx);
     if (ctx.laserBeamMesh) ctx.laserBeamMesh.visible = false;
     if (ctx.laserDotMesh) ctx.laserDotMesh.visible = false;
 
@@ -568,6 +735,8 @@ export function clearDynamicWorldObjects(ctx: MatchContext): void {
       if (ctx.arena) {
         const idx = ctx.arena.shootableMeshes.indexOf(hb.hitMesh);
         if (idx !== -1) ctx.arena.shootableMeshes.splice(idx, 1);
+        const cIdx = ctx.arena.colliders.indexOf(hb.collider);
+        if (cIdx !== -1) ctx.arena.colliders.splice(cIdx, 1);
       }
       ctx.scene.remove(hb.group);
       ctx.disposeObject3D(hb.group);
@@ -619,6 +788,7 @@ export function loadArenaForMode(ctx: MatchContext, mode: GameModeId): void {
 
     const meta = GAME_MODES[mode];
     const arena = buildArena(meta.mapId, ctx.mats);
+    arena.mapId = meta.mapId;
     ctx.arena = arena;
     ctx.scene.add(arena.group);
     ctx.audio.setAmbientBiome(meta.mapId);
@@ -651,8 +821,8 @@ export function loadArenaForMode(ctx: MatchContext, mode: GameModeId): void {
       ctx.sky.mieDirectionalG.value = sc.mieDirectionalG;
       ctx.sky.sunPosition.value.copy(sunDir);
       ctx.sky.showSunDisc.value = true;
-      ctx.sky.cloudCoverage.value = 0.25;
-      ctx.sky.cloudDensity.value = 0.3;
+      ctx.sky.cloudCoverage.value = 0.22;
+      ctx.sky.cloudDensity.value = 0.36;
       ctx.scene.background = null;
     } else {
       ctx.scene.background = new THREE.Color(arena.skyColor);
@@ -694,12 +864,37 @@ export function loadArenaForMode(ctx: MatchContext, mode: GameModeId): void {
     ctx.pitch = 0;
 
     // Build TPP player avatar (only shown when player toggles TPP in Steppe Siege BR)
-    const tpp = buildOperatorModel('breacher', 'player_tpp', ctx.mats);
+    const tpp = buildOperatorModel('breacher', 'player_tpp', ctx.mats, 'fedai');
     tpp.visorMat.color.setHex(0x2dd4bf);
     tpp.visorMat.emissive.setHex(0x2dd4bf);
+    tpp.root.userData.rig = tpp;
     tpp.root.visible = false;
     ctx.scene.add(tpp.root);
     ctx.tppAvatar = tpp.root;
+
+    // Immediately stage unobstructed hero title camera & hide weapon mount on title screen
+    if (ctx.phase === 'title') {
+      const wm = (ctx as { weaponMount?: { visible: boolean } }).weaponMount;
+      if (wm) wm.visible = false;
+      const cam = (ctx as { camera?: THREE.Camera }).camera;
+      if (cam) {
+        if (arena.mapId === 'silk_citadel') {
+          cam.position.set(0, 3.85, 28.0);
+          cam.lookAt(-3.6, 2.55, -8.5);
+        } else if (arena.mapId === 'altai_vault') {
+          cam.position.set(0, 3.2, 17.5);
+          cam.lookAt(-2.6, 2.1, -6.0);
+        } else {
+          const r = Math.min(arena.flyoverRadius, arena.mapId === 'caspian_rig' ? 28 : 38);
+          cam.position.set(
+            arena.flyoverCenter.x,
+            arena.flyoverCenter.y + 8.5,
+            arena.flyoverCenter.z + r
+          );
+          cam.lookAt(arena.flyoverCenter.x - 2.4, arena.flyoverCenter.y - 0.8, arena.flyoverCenter.z);
+        }
+      }
+    }
   }
 
 export function startRoundOrSession(ctx: MatchContext, resetLoadoutAmmo: boolean): void {
@@ -707,9 +902,10 @@ export function startRoundOrSession(ctx: MatchContext, resetLoadoutAmmo: boolean
     clearDynamicWorldObjects(ctx);
 
     // Recreate TPP avatar after clear
-    const tpp = buildOperatorModel('breacher', 'player_tpp', ctx.mats);
+    const tpp = buildOperatorModel('breacher', 'player_tpp', ctx.mats, 'fedai');
     tpp.visorMat.color.setHex(0x2dd4bf);
     tpp.visorMat.emissive.setHex(0x2dd4bf);
+    tpp.root.userData.rig = tpp;
     tpp.root.visible = ctx.cameraMode === 'tpp';
     ctx.scene.add(tpp.root);
     ctx.tppAvatar = tpp.root;
@@ -729,6 +925,17 @@ export function startRoundOrSession(ctx: MatchContext, resetLoadoutAmmo: boolean
     ctx.crouchToggle = false;
     ctx.ziplineActive = false;
 
+    // In Otuken 5v5, dying in the previous round strips purchased primary, heavy armor, and defuse kit
+    const diedLastOtukenRound =
+      ctx.mode === 'otuken_5v5' && ctx.economy.roundNumber > 1 && ctx.hp <= 0;
+    if (diedLastOtukenRound) {
+      ctx.primaryWeaponId = 'mpt76x';
+      ctx.economy.armorTier = 1;
+      ctx.economy.hasDefuseKit = false;
+      ctx.smokesCount = 1;
+      ctx.flashesCount = 1;
+    }
+
     ctx.hp = 100;
     ctx.maxHp = 100;
     ctx.maxArmor = ctx.economy.armorTier >= 4 ? 100 : ctx.economy.armorTier >= 2 ? 50 : 25;
@@ -740,6 +947,16 @@ export function startRoundOrSession(ctx: MatchContext, resetLoadoutAmmo: boolean
     if (ctx.shieldMesh) ctx.shieldMesh.visible = false;
     ctx.reloading = false;
     ctx.plateTimer = 0;
+    if (ctx.adrenalineTimer !== undefined) ctx.adrenalineTimer = 0;
+    if (ctx.drawTimer !== undefined) ctx.drawTimer = 0;
+    if (ctx.enemyGrenadeCooldown !== undefined) ctx.enemyGrenadeCooldown = 4.5;
+    if (ctx.finalKillSlowMoTimer !== undefined) ctx.finalKillSlowMoTimer = 0;
+    if (ctx.finisherActive !== undefined) ctx.finisherActive = false;
+    if (ctx.finisherTimer !== undefined) ctx.finisherTimer = 0;
+    if (ctx.finisherProgress !== undefined) ctx.finisherProgress = 0;
+    if (ctx.finisherTargetId !== undefined) ctx.finisherTargetId = null;
+    if (ctx.activeStyleMedal !== undefined) ctx.activeStyleMedal = null;
+    if (ctx.styleMedalTimer !== undefined) ctx.styleMedalTimer = 0;
     ctx.roundElims = 0;
     ctx.smokesCount = Math.max(1, ctx.smokesCount);
     ctx.flashesCount = Math.max(1, ctx.flashesCount);
@@ -763,6 +980,9 @@ export function startRoundOrSession(ctx: MatchContext, resetLoadoutAmmo: boolean
     }
     for (const inter of ctx.arena.interactables) {
       inter.used = false;
+      if (inter.mesh) {
+        inter.mesh.visible = true;
+      }
     }
     ctx.arena.godRayGroup.visible = ctx.graphicsSettings.volumetrics;
     // Restore any shattered wooden crates on fresh round/match start
@@ -804,6 +1024,11 @@ export function startRoundOrSession(ctx: MatchContext, resetLoadoutAmmo: boolean
       ctx.phaseTimer = 240;
       spawnEnemies(ctx, 5);
     }
+
+    const allyCount = getAlliedSquadCount(ctx.mode, ctx.alliesEnabled ?? true);
+    if (allyCount > 0 && ctx.spawnAllies) {
+      ctx.spawnAllies(allyCount);
+    }
   }
 
 export function spawnEnemies(ctx: MatchContext, count: number): void {
@@ -834,8 +1059,19 @@ export function spawnEnemies(ctx: MatchContext, count: number): void {
         visorMat: model.visorMat,
         leftLeg: model.leftLeg,
         rightLeg: model.rightLeg,
+        leftShin: model.leftShin,
+        rightShin: model.rightShin,
+        upperBodyPivot: model.upperBodyPivot,
+        headPivot: model.headPivot,
         weaponPivot: model.weaponPivot,
+        weaponMuzzleFlash: model.weaponMuzzleFlash,
+        fireRecoilTimer: 0,
+        muzzleFlashTimer: 0,
         telegraphLaser: model.telegraphLaser,
+        heavyShieldMesh: model.heavyShieldMesh,
+        heavyShieldHitMesh: model.heavyShieldHitMesh,
+        heavyShieldHp: arch === 'heavy' ? HEAVY_SHIELD_MAX_HP : 0,
+        heavyShieldBroken: false,
         x,
         y: sp.y,
         z,
@@ -851,6 +1087,7 @@ export function spawnEnemies(ctx: MatchContext, count: number): void {
         stateTimer: 2.2 + i * 0.55,
         // Exactly one hostile carries the Objective on the hostiles' attacking rounds.
         isObjectiveCarrier: !isPlayerAttackingRound(ctx.economy.roundNumber) && i === 0,
+        targetSiteType: Math.random() < 0.5 ? 'site_a' : 'site_b',
         plantProgress: 0,
         burstRemaining: 0,
         fireCooldown: 0.4,
@@ -950,19 +1187,38 @@ export function getCurrentCallout(ctx: MatchContext): LocalizationKey {
   }
 
 export function getInteractPromptKey(ctx: MatchContext): LocalizationKey | null {
+    if (ctx.hp <= 0) return null;
+    // If enemy planted the Data Core and player is standing right on it during planted phase, show Defuse prompt
+    if (
+      ctx.mode === 'otuken_5v5' &&
+      ctx.roundPhase === 'planted' &&
+      canPlayerDefuseBomb(ctx.bombPlanted, ctx.bombPlantedByPlayer) &&
+      ctx.bombX !== undefined &&
+      ctx.bombZ !== undefined &&
+      Math.hypot(ctx.px - ctx.bombX, ctx.pz - ctx.bombZ) <= 3.8
+    ) {
+      return 'UI_HUD_DEFUSE_PROMPT';
+    }
     const inter = ctx.getNearInteractable();
     if (!inter) return null;
     if (inter.type === 'site_a' || inter.type === 'site_b') {
       if (ctx.mode !== 'otuken_5v5') return null;
       if (!ctx.bombPlanted) {
+        if (ctx.roundPhase !== 'active') return null;
         // Only the attacking side plants; on defence the same pad reads as "hold this".
         return isPlayerAttackingRound(ctx.economy.roundNumber)
           ? 'UI_HUD_PLANT_PROMPT'
           : 'UI_HUD_DEFEND_CORE';
       }
-      return canPlayerDefuseBomb(ctx.bombPlanted, ctx.bombPlantedByPlayer)
-        ? 'UI_HUD_DEFUSE_PROMPT'
-        : 'UI_HUD_DEFEND_CORE';
+      if (ctx.roundPhase !== 'planted') return null;
+      const nearPlantedBomb =
+        ctx.bombX !== undefined &&
+        ctx.bombZ !== undefined &&
+        Math.hypot(ctx.px - ctx.bombX, ctx.pz - ctx.bombZ) <= 3.8;
+      if (canPlayerDefuseBomb(ctx.bombPlanted, ctx.bombPlantedByPlayer)) {
+        return nearPlantedBomb ? 'UI_HUD_DEFUSE_PROMPT' : null;
+      }
+      return nearPlantedBomb ? 'UI_HUD_DEFEND_CORE' : null;
     }
     if (inter.type === 'zipline_a' || inter.type === 'zipline_b') return 'UI_HUD_ZIPLINE_PROMPT';
     if (inter.type === 'breaker') return ctx.powerOut ? null : 'UI_HUD_SWITCH_PROMPT';

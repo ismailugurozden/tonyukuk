@@ -27,9 +27,22 @@ import {
   stepSuppression,
   type ActivePingState,
 } from './tacticalPing';
+import { computeCombatShockGrading } from './combatFeedback';
+import { evaluateMusicIntensity } from './dynamicMusic';
+import {
+  computeFinalKillTimeScale,
+  FINAL_KILL_SLOWMO_SEC,
+  REFLEX_FOCUS_WORLD_TIMESCALE,
+  stepFlowState,
+  stepRadioComms,
+  type FlowState,
+  type RadioCommsState,
+  type StyleMedalSpec,
+} from './actionCombat';
 
 import type {
   GamePhase,
+  RoundPhase,
 } from './types';
 
 import type {
@@ -136,28 +149,35 @@ import { updateWeaponsAndAbility, type WeaponsTickContext } from './weaponsTick'
 
 export interface EngineLoopContext {
   activePing: ActivePingState;
+  adrenalineTimer?: number;
   arena: ArenaBuildResult | null;
   audio: TacticalAudio;
   bannerKey: LocalizationKey | null;
   bannerTimer: number;
   blastPointLight: any;
+  bombPlanted?: boolean;
+  bombTimer?: number;
   cameraTrauma: number;
   damageDirAlpha: number;
   damageFlash: number;
   defeatDelayTimer: number;
+  drawTimer?: number;
   dynamicChromaticKick: number;
   enemies: EnemyActor[];
+  enemyGrenades?: Array<{ active: boolean; x: number; z: number; fuse: number }>;
   flashBlind: number;
   heartbeatTimer: number;
   hitmarkerTimer: number;
   hitmarkerType: 'none' | 'body' | 'head' | 'kill';
   hitstopTimer: number;
   hp: number;
+  maxHp: number;
   hudSyncAcc: number;
   inspectTimer: number;
   justPressed: Set<string>;
   matchElapsed: number;
   mats: MaterialLibrary;
+  meleeSlashTimer?: number;
   mouseAdsHeld: boolean;
   multiKillTier: 'none' | 'double' | 'triple' | 'quad' | 'ace';
   multiKillTimer: number;
@@ -167,14 +187,24 @@ export interface EngineLoopContext {
   phase: GamePhase;
   pingBeacon: any;
   ppBaseChromatic: number;
+  ppBaseGrain: number;
   ppBaseVignette: number;
   ppChromaticStrength: ReturnType<typeof uniform>;
+  ppDesaturation: ReturnType<typeof uniform>;
+  ppGrainStrength: ReturnType<typeof uniform>;
   ppGrainTime: UniformNode<'float'>;
   ppVignetteStrength: ReturnType<typeof uniform>;
   ppWindTime: UniformNode<'float'>;
+  roundPhase?: RoundPhase;
   slideTimer: number;
   suppression: number;
   timeSinceLastKill: number;
+  flowState?: FlowState;
+  activeStyleMedal?: StyleMedalSpec | null;
+  styleMedalTimer?: number;
+  finalKillSlowMoTimer?: number;
+  finisherActive?: boolean;
+  radioComms?: RadioCommsState;
   viewmodelObj: {
     root: THREE.Group;
     muzzleFlash: THREE.Mesh;
@@ -188,8 +218,12 @@ export interface EngineLoopContext {
 
   finalizeMatchEnd(): void;
   pushHudSnapshot(): void;
+  stepFinisher?(dt: number): void;
+  updateAllies?(dt: number): void;
+  updateRemotePlayers?(dt: number): void;
   updateCameraRig(dt: number): void;
   updateEnemies(dt: number): void;
+  updateEnemyGrenades?(dt: number): void;
   updateHazardBarrels(dt: number): void;
   updateLaserSight(dt: number): void;
   updateModeRulesAndInteractables(dt: number): void;
@@ -230,6 +264,8 @@ export function update(ctx: EngineLoopContext, rawDt: number): void {
     }
 
     if (ctx.phase === 'title') {
+      ctx.ppDesaturation.value = 0;
+      ctx.ppGrainStrength.value = ctx.ppBaseGrain;
       ctx.updateTitleFlyover(dt);
       return;
     }
@@ -238,8 +274,23 @@ export function update(ctx: EngineLoopContext, rawDt: number): void {
       return;
     }
 
-    // Pending victory/defeat beat
+    // Pending victory/defeat beat (with optional cinematic Final-Kill Slow-Motion showcase)
     if (ctx.pendingOutcome) {
+      if ((ctx.finalKillSlowMoTimer ?? 0) > 0) {
+        ctx.finalKillSlowMoTimer = Math.max(0, (ctx.finalKillSlowMoTimer ?? 0) - dt);
+        const slowScale = computeFinalKillTimeScale(ctx.finalKillSlowMoTimer, FINAL_KILL_SLOWMO_SEC);
+        const slowDt = dt * slowScale;
+        ctx.updateEnemies(slowDt);
+        ctx.updateProjectiles(slowDt);
+        ctx.updateSmokesAndParticles(slowDt);
+        ctx.updateCameraRig(dt * 0.65);
+        ctx.hudSyncAcc += dt;
+        if (ctx.hudSyncAcc >= 0.1) {
+          ctx.hudSyncAcc = 0;
+          ctx.pushHudSnapshot();
+        }
+        return;
+      }
       ctx.defeatDelayTimer -= dt;
       if (ctx.defeatDelayTimer <= 0) {
         ctx.finalizeMatchEnd();
@@ -274,10 +325,18 @@ export function update(ctx: EngineLoopContext, rawDt: number): void {
     } else {
       ctx.blastPointLight.intensity = 0;
     }
-    ctx.updateHazardBarrels(dt);
     ctx.updateLaserSight(dt);
     if (ctx.inspectTimer > 0) {
       ctx.inspectTimer = Math.max(0, ctx.inspectTimer - dt);
+    }
+    if (ctx.drawTimer !== undefined && ctx.drawTimer > 0) {
+      ctx.drawTimer = Math.max(0, ctx.drawTimer - dt);
+    }
+    if (ctx.meleeSlashTimer !== undefined && ctx.meleeSlashTimer > 0) {
+      ctx.meleeSlashTimer = Math.max(0, ctx.meleeSlashTimer - dt);
+    }
+    if (ctx.adrenalineTimer !== undefined && ctx.adrenalineTimer > 0) {
+      ctx.adrenalineTimer = Math.max(0, ctx.adrenalineTimer - dt);
     }
     if (ctx.hitmarkerTimer > 0) {
       ctx.hitmarkerTimer -= dt;
@@ -288,9 +347,13 @@ export function update(ctx: EngineLoopContext, rawDt: number): void {
     ctx.flashBlind = Math.max(0, ctx.flashBlind - dt * 0.9);
     ctx.cameraTrauma = Math.max(0, ctx.cameraTrauma - dt * 1.8);
     ctx.suppression = stepSuppression(ctx.suppression, dt, 0);
-    // Baseline comes from the quality setting; suppression only darkens on top of it.
+    // Baseline comes from the quality setting; suppression and low HP intensify vignette,
+    // Bodycam ISO sensor grain, and TSL bleach-bypass desaturation cleanly in linear space.
     ctx.ppVignetteStrength.value =
       ctx.ppBaseVignette > 0 ? ctx.ppBaseVignette + ctx.suppression * 0.34 : 0;
+    const shock = computeCombatShockGrading(ctx.suppression, ctx.hp, ctx.maxHp, ctx.ppBaseGrain);
+    ctx.ppDesaturation.value = shock.desaturation;
+    ctx.ppGrainStrength.value = shock.grainStrength;
     ctx.audio.setSuppressionMuffle(computeSuppressionCutoffHz(ctx.suppression));
     ctx.timeSinceLastKill += dt;
     if (ctx.multiKillTimer > 0) {
@@ -298,6 +361,24 @@ export function update(ctx: EngineLoopContext, rawDt: number): void {
       if (ctx.multiKillTimer <= 0) {
         ctx.multiKillTier = 'none';
       }
+    }
+    if (ctx.styleMedalTimer !== undefined && ctx.styleMedalTimer > 0) {
+      ctx.styleMedalTimer = Math.max(0, ctx.styleMedalTimer - dt);
+      if (ctx.styleMedalTimer <= 0) {
+        ctx.activeStyleMedal = null;
+      }
+    }
+    if (ctx.flowState) {
+      const flowStep = stepFlowState(ctx.flowState, dt);
+      if (flowStep.focusEnded) {
+        ctx.audio.playReflexFocus?.(false);
+      }
+    }
+    if (ctx.radioComms) {
+      stepRadioComms(ctx.radioComms, dt);
+    }
+    if (ctx.finalKillSlowMoTimer !== undefined && ctx.finalKillSlowMoTimer > 0) {
+      ctx.finalKillSlowMoTimer = Math.max(0, ctx.finalKillSlowMoTimer - dt);
     }
 
     // Update 3D tactical ping lifecycle & live enemy tracking
@@ -344,17 +425,55 @@ export function update(ctx: EngineLoopContext, rawDt: number): void {
       return;
     }
 
-    const simDt = dt;
+    // Dynamic world time-dilation for Final-Kill Slow-Mo and Reflex Focus Overdrive
+    const isFinalSlowMo = (ctx.finalKillSlowMoTimer ?? 0) > 0;
+    const isReflexFocus = Boolean(ctx.flowState?.reflexFocusActive);
+    const worldScale = isFinalSlowMo
+      ? computeFinalKillTimeScale(ctx.finalKillSlowMoTimer ?? 0, FINAL_KILL_SLOWMO_SEC)
+      : isReflexFocus
+      ? REFLEX_FOCUS_WORLD_TIMESCALE
+      : 1.0;
+    const simDt = dt * worldScale;
+    const playerDt = isReflexFocus && !isFinalSlowMo ? dt * 0.88 : simDt;
     ctx.matchElapsed += simDt;
 
-    ctx.updatePlayerMovement(simDt);
-    ctx.updateWeaponsAndAbility(simDt);
+    if (ctx.hp > 0) {
+      if (ctx.finisherActive && ctx.stepFinisher) {
+        ctx.stepFinisher(dt);
+      } else {
+        ctx.updatePlayerMovement(playerDt);
+        ctx.updateWeaponsAndAbility(playerDt);
+      }
+    }
     ctx.updateModeRulesAndInteractables(simDt);
     ctx.updateEnemies(simDt);
+    ctx.updateAllies?.(simDt);
+    ctx.updateRemotePlayers?.(simDt);
+    ctx.updateEnemyGrenades?.(simDt);
     ctx.updateTurret(simDt);
+    ctx.updateHazardBarrels(simDt);
     ctx.updateProjectiles(simDt);
     ctx.updateSmokesAndParticles(simDt);
-    ctx.updateCameraRig(simDt);
+    ctx.updateCameraRig(isReflexFocus ? dt * 0.92 : simDt);
+
+    // Adaptive Neo-Göktürk combat music director
+    if (typeof ctx.audio.updateCombatMusic === 'function') {
+      const alertedEnemies = ctx.enemies.filter((e) => e.alive && e.alertLevel > 0.45).length;
+      const music = evaluateMusicIntensity({
+        phase: ctx.phase,
+        roundPhase: ctx.roundPhase ?? 'active',
+        alertedEnemies,
+        suppression: ctx.suppression,
+        hp: ctx.hp,
+        maxHp: ctx.maxHp,
+        bombPlanted: Boolean(ctx.bombPlanted),
+        bombTimer: ctx.bombTimer ?? 40,
+        adrenalineTimer: ctx.adrenalineTimer ?? 0,
+        multiKillTimer: ctx.multiKillTimer,
+        grenadeThreat: (ctx.enemyGrenades?.length ?? 0) > 0,
+      });
+      ctx.audio.updateCombatMusic(music.intensity, music.tempoBpm, dt);
+    }
 
     ctx.justPressed.clear();
 

@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 1,
+  "gameId": "com.tonyukuk.sentinels",
+  "releaseVersion": "1.0.0",
+  "textureCompression": {
+    "heroFormat": "ASTC_4x4_SRGB",
+    "architectureFormat": "ASTC_6x6_SRGB",
+    "maskFormat": "ASTC_8x8_UNORM",
+    "fallbackFormat": "ETC2_RGB8"
+  },
+  "arenas": [
+    {
+      "id": "silk_citadel",
+      "modeId": "otuken_5v5",
+      "packTag": "arena_silk_citadel",
+      "maxDrawCalls": 110,
+      "vramBudgetMb": 210,
+      "bundlePath": "arenas/silk_citadel.glb"
+    },
+    {
+      "id": "caspian_rig",
+      "modeId": "raid_6v6",
+      "packTag": "arena_caspian_rig",
+      "maxDrawCalls": 135,
+      "vramBudgetMb": 240,
+      "bundlePath": "arenas/caspian_rig.glb"
+    },
+    {
+      "id": "orkhon_valley",
+      "modeId": "steppe_br",
+      "packTag": "arena_orkhon_valley",
+      "maxDrawCalls": 165,
+      "vramBudgetMb": 280,
+      "bundlePath": "arenas/orkhon_valley.glb"
+    },
+    {
+      "id": "altai_vault",
+      "modeId": "caravan_extraction",
+      "packTag": "arena_altai_vault",
+      "maxDrawCalls": 130,
+      "vramBudgetMb": 225,
+      "bundlePath": "arenas/altai_vault.glb"
+    }
+  ],
+  "operators": [
+    { "id": "borte", "bundlePath": "operators/borte.glb" },
+    { "id": "tugrul", "bundlePath": "operators/tugrul.glb" },
+    { "id": "almila", "bundlePath": "operators/almila.glb" },
+    { "id": "kursad", "bundlePath": "operators/kursad.glb" },
+    { "id": "tomris", "bundlePath": "operators/tomris.glb" },
+    { "id": "bilge", "bundlePath": "operators/bilge.glb" }
+  ],
+  "weapons": [
+    { "id": "mpt76x", "bundlePath": "weapons/mpt76x.glb" },
+    { "id": "sarsilmaz_smg", "bundlePath": "weapons/sarsilmaz_smg.glb" },
+    { "id": "bora12", "bundlePath": "weapons/bora12.glb" },
+    { "id": "kale_shotgun", "bundlePath": "weapons/kale_shotgun.glb" },
+    { "id": "sar9_sidearm", "bundlePath": "weapons/sar9_sidearm.glb" },
+    { "id": "gokturk_blade", "bundlePath": "weapons/gokturk_blade.glb" }
+  ],
+  "skins": [
+    "otuken_steel",
+    "kultigin_gold",
+    "turquoise_tamga",
+    "bozkurt_obsidian"
+  ],
+  "vfxPools": {
+    "maxConcurrentExplosions": 8,
+    "maxGroundScorchDecals": 12,
+    "maxSparkParticles": 280,
+    "smokePuffsPerExplosion": 8,
+    "explosionKinds": ["barrel", "grenade", "bomb", "turret", "mortar", "emp"]
+  }
+}

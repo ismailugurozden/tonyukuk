@@ -1,0 +1,166 @@
+{
+  "entities": {
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Private owner-only cloud save for career progression, ranked points, preferred loadout, and Neo-Göktürk weapon finishes.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Immutable Firebase Auth UID matching document ID."
+        },
+        "callsign": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9ğüşöçıİĞÜŞÖÇ _\\-]+$",
+          "description": "Public tactical callsign chosen by player."
+        },
+        "xp": {
+          "type": "number",
+          "description": "Total career XP (0..10000000)."
+        },
+        "rankedPoints": {
+          "type": "number",
+          "description": "Competitive Ranked League Rating Points (0..9999)."
+        },
+        "matchesPlayed": {
+          "type": "number",
+          "description": "Total matches played (0..100000)."
+        },
+        "matchesWon": {
+          "type": "number",
+          "description": "Total matches won (0..100000)."
+        },
+        "totalElims": {
+          "type": "number",
+          "description": "Total career eliminations (0..1000000)."
+        },
+        "totalHeadshots": {
+          "type": "number",
+          "description": "Total career headshot eliminations (0..1000000)."
+        },
+        "preferredOperator": {
+          "type": "string",
+          "enum": ["borte", "tugrul", "almila", "kursad", "tomris", "bilge"],
+          "description": "Preferred specialist operator ID."
+        },
+        "preferredWeapon": {
+          "type": "string",
+          "enum": ["mpt76x", "ak38", "kirgiz9", "bora338", "turan12"],
+          "description": "Preferred primary weapon ID."
+        },
+        "weaponSkins": {
+          "type": "object",
+          "description": "Map of weapon IDs to equipped Neo-Göktürk WeaponSkinId values."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of profile creation (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last profile sync."
+        }
+      },
+      "required": [
+        "uid",
+        "callsign",
+        "xp",
+        "rankedPoints",
+        "matchesPlayed",
+        "matchesWon",
+        "totalElims",
+        "totalHeadshots",
+        "preferredOperator",
+        "preferredWeapon",
+        "weaponSkins",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public-safe split collection record for the Global Ranked League Leaderboard (contains zero PII).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Immutable Firebase Auth UID matching document ID."
+        },
+        "callsign": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9ğüşöçıİĞÜŞÖÇ _\\-]+$",
+          "description": "Public tactical callsign."
+        },
+        "rankedPoints": {
+          "type": "number",
+          "description": "Competitive Ranked League Rating Points (0..9999)."
+        },
+        "xp": {
+          "type": "number",
+          "description": "Total career XP (0..10000000)."
+        },
+        "matchesWon": {
+          "type": "number",
+          "description": "Total matches won (0..100000)."
+        },
+        "totalElims": {
+          "type": "number",
+          "description": "Total career eliminations (0..1000000)."
+        },
+        "favoriteSkin": {
+          "type": "string",
+          "enum": ["otuken_steel", "kultigin_gold", "turquoise_tamga", "bozkurt_obsidian"],
+          "description": "Showcased Neo-Göktürk finish on leaderboard."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Explicit public visibility flag for secure list queries."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of initial leaderboard entry (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last rank update."
+        }
+      },
+      "required": [
+        "uid",
+        "callsign",
+        "rankedPoints",
+        "xp",
+        "matchesWon",
+        "totalElims",
+        "favoriteSkin",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/players/{userId}": {
+      "schema": { "$ref": "#/entities/PlayerProfile" },
+      "description": "Private owner-only cloud career, ranked points, and Neo-Göktürk skin preferences."
+    },
+    "/leaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Public split collection for Global Ranked League Leaderboard (zero PII)."
+    }
+  }
+}

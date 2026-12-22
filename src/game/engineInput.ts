@@ -20,8 +20,10 @@ import type { GameModeId, GamePhase } from './types';
 export interface InputContext {
   phase: GamePhase;
   mode: GameModeId;
+  roundPhase?: string;
   buyMenuOpen: boolean;
   cameraMode: 'fpp' | 'tpp';
+  hp: number;
   callbacks: EngineCallbacks;
 
   renderer: THREE.WebGPURenderer;
@@ -56,6 +58,7 @@ export interface InputContext {
   ziplineActive: boolean;
   flashlightOn: boolean;
   laserOn: boolean;
+  sensitivityMultiplier?: number;
   vy: number;
 
   startMatch(): void;
@@ -74,12 +77,19 @@ export interface InputContext {
   equipArmorPlate(): void;
   cycleActiveFireMode(): void;
   tryFireWeapon(fromClick: boolean): void;
+  tryStartFinisher?(fromInteractKey?: boolean): boolean;
+  tryActivateReflexFocus?(): boolean;
 }
 
-/** True when the event originated inside a `[data-modal="true"]` overlay (React UI). */
+/** True when a `[data-modal="true"]` overlay (React UI) is open or owns the event target. */
 export function isModalInputActive(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  return target.closest('[data-modal="true"]') !== null;
+  if (typeof document !== 'undefined' && document.querySelector('[data-modal="true"]') !== null) {
+    return true;
+  }
+  if (target && typeof (target as HTMLElement).closest === 'function') {
+    return (target as HTMLElement).closest('[data-modal="true"]') !== null;
+  }
+  return false;
 }
 
 export function handleKeyDown(ctx: InputContext, e: KeyboardEvent): void {
@@ -117,14 +127,18 @@ export function handleKeyDown(ctx: InputContext, e: KeyboardEvent): void {
     return;
   }
 
-  if (ctx.buyMenuOpen) return;
+  if (ctx.buyMenuOpen || ctx.hp <= 0) return;
 
   ctx.heldKeys.add(code);
   ctx.justPressed.add(code);
 
+  const buyPhaseLocked = ctx.mode === 'otuken_5v5' && ctx.roundPhase === 'buy';
+
   if (code === 'Space') {
     e.preventDefault();
-    ctx.jumpBufferTimer = 0.13;
+    if (!buyPhaseLocked) {
+      ctx.jumpBufferTimer = 0.13;
+    }
   } else if (code === 'Digit1') {
     ctx.switchSlot(1);
   } else if (code === 'Digit2') {
@@ -134,11 +148,11 @@ export function handleKeyDown(ctx: InputContext, e: KeyboardEvent): void {
   } else if (code === 'KeyR') {
     ctx.startReload();
   } else if (code === 'KeyX') {
-    ctx.triggerOperatorAbility();
+    if (!buyPhaseLocked) ctx.triggerOperatorAbility();
   } else if (code === 'KeyG') {
-    ctx.throwVolumetricSmoke();
+    if (!buyPhaseLocked) ctx.throwVolumetricSmoke();
   } else if (code === 'KeyF') {
-    ctx.throwFlashbang();
+    if (!buyPhaseLocked) ctx.throwFlashbang();
   } else if (code === 'Digit4') {
     ctx.equipArmorPlate();
   } else if (code === 'KeyV' && GAME_MODES[ctx.mode].allowTpp) {
@@ -149,7 +163,7 @@ export function handleKeyDown(ctx: InputContext, e: KeyboardEvent): void {
   } else if (code === 'KeyT' && ctx.mode === 'raid_6v6') {
     ctx.triggerScorestreak();
   } else if (code === 'KeyC') {
-    ctx.tryStartSlide();
+    if (!buyPhaseLocked) ctx.tryStartSlide();
   } else if (code === 'KeyI') {
     if (!ctx.reloading && !ctx.mouseAdsHeld && ctx.plateTimer <= 0 && !ctx.ziplineActive) {
       ctx.inspectTimer = ctx.inspectDuration;
@@ -172,30 +186,52 @@ export function handleKeyDown(ctx: InputContext, e: KeyboardEvent): void {
     }
     ctx.audio.playLaserToggle(ctx.laserOn);
     ctx.pushHudSnapshot();
+  } else if (code === 'KeyK') {
+    if (!buyPhaseLocked) ctx.tryStartFinisher?.(false);
+  } else if (code === 'KeyE') {
+    if (!buyPhaseLocked) ctx.tryStartFinisher?.(true);
+  } else if (code === 'KeyY' || code === 'AltLeft') {
+    if (!buyPhaseLocked) {
+      e.preventDefault();
+      ctx.tryActivateReflexFocus?.();
+    }
   }
 }
 
 export function handleKeyUp(ctx: InputContext, e: KeyboardEvent): void {
   ctx.heldKeys.delete(e.code);
-  // Variable jump height cut on early Space release
-  if (e.code === 'Space' && ctx.vy > 1.8) {
+  // Variable jump height cut on early Space release (only while actively playing and not ziplining)
+  if (
+    e.code === 'Space' &&
+    ctx.phase === 'playing' &&
+    !ctx.buyMenuOpen &&
+    !ctx.ziplineActive &&
+    ctx.vy > 1.8
+  ) {
     ctx.vy *= 0.48;
   }
 }
 
 export function handleMouseDown(ctx: InputContext, e: MouseEvent): void {
-  if (ctx.phase !== 'playing' || ctx.buyMenuOpen) return;
+  if (ctx.phase !== 'playing' || ctx.buyMenuOpen || ctx.hp <= 0) return;
   if (e.target !== ctx.renderer.domElement) return;
   ctx.audio.unlock();
 
   if (e.button === 0) {
-    ctx.mouseFireHeld = true;
-    ctx.tryFireWeapon(true);
+    const buyPhaseLocked = ctx.mode === 'otuken_5v5' && ctx.roundPhase === 'buy';
+    if (!buyPhaseLocked) {
+      ctx.mouseFireHeld = true;
+      ctx.tryFireWeapon(true);
+    }
     // Request PointerLock for authentic FPS mouse look if not yet locked.
     // Modern Chromium returns a Promise here: a rejected lock request (e.g. the canvas
     // lost its user gesture or lives in a detached document) rejects asynchronously, so
     // the surrounding try/catch alone would leave an unhandled rejection in the console.
-    if (!document.pointerLockElement && ctx.renderer.domElement.requestPointerLock) {
+    if (
+      typeof document !== 'undefined' &&
+      !document.pointerLockElement &&
+      ctx.renderer.domElement.requestPointerLock
+    ) {
       try {
         const lockRequest = ctx.renderer.domElement.requestPointerLock() as unknown;
         if (lockRequest instanceof Promise) {
@@ -229,8 +265,9 @@ export function handleMouseUp(ctx: InputContext, e: MouseEvent): void {
 }
 
 export function handleMouseMove(ctx: InputContext, e: MouseEvent): void {
-  if (ctx.phase !== 'playing' || ctx.buyMenuOpen) return;
-  const sens = ctx.mouseAdsHeld ? 0.0014 : 0.0022;
+  if (ctx.phase !== 'playing' || ctx.buyMenuOpen || ctx.hp <= 0) return;
+  const mult = ctx.sensitivityMultiplier ?? 1.0;
+  const sens = (ctx.mouseAdsHeld ? 0.0014 : 0.0022) * mult;
   if (document.pointerLockElement === ctx.renderer.domElement) {
     // Guard against Chromium PointerLock first-frame synthetic jump spike
     if (Math.abs(e.movementX) > 140 || Math.abs(e.movementY) > 140) return;

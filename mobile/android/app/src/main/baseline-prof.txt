@@ -1,0 +1,13 @@
+# AND-07 (and07-d1) — ART Baseline Profile for < 4.5s Cold Start -> Title Lobby
+# Pre-compiles critical launch, Vulkan/Swappy init, Netcode Binary v2, and Haptics hot paths.
+HSPLcom/tonyukuk/sentinels/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLcom/tonyukuk/sentinels/MainActivity;->onResume()V
+HSPLcom/tonyukuk/sentinels/NativeCoreBridge;
+HSPLcom/tonyukuk/sentinels/VulkanPipelineManager;->initialize()Z
+HSPLcom/tonyukuk/sentinels/SwappyDrsController;->stepFrame(F)F
+HSPLcom/tonyukuk/sentinels/ArenaInstancingAndAstcLoader;->getBudgetForMode(Ljava/lang/String;)Lcom/tonyukuk/sentinels/ArenaInstancingAndAstcLoader$ArenaAssetBudget;
+HSPLcom/tonyukuk/sentinels/MobileNetcodeClient$Companion;->encodePoseFrameV2(Lcom/tonyukuk/sentinels/MobileNetcodeClient$PoseFrame;I)[B
+HSPLcom/tonyukuk/sentinels/OboeSpatialAudioController;->computeSpatialCue(Ljava/lang/String;FFFFF)Lcom/tonyukuk/sentinels/OboeSpatialAudioController$SpatialVoiceCommand;
+HSPLcom/tonyukuk/sentinels/WeaponHapticsEngine;->playWeaponRecoil(Ljava/lang/String;)V
+HSPLcom/tonyukuk/sentinels/CloudAuthAndIntegrityManager;
+HSPLcom/tonyukuk/sentinels/PlayAssetDeliveryManager;

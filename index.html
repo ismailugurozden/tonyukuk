@@ -2,7 +2,14 @@
 <html lang="tr">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#080B0F" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Tonyukuk" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <title>Tonyukuk'un Fedaileri — Sentinels of Tonyukuk</title>
     <meta name="description" content="2038 Eurasian Neo-Göktürk 3D tactical shooter featuring 4 game modes, 6 specialist operators, 5-slot Gunsmith, hybrid ballistics, volumetric smoke, and TR/EN localization." />
     <meta property="og:title" content="Tonyukuk'un Fedaileri — Sentinels of Tonyukuk" />
@@ -12,10 +19,107 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <style>
+      html, body, #root {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        padding: 0;
+        background-color: #080B0F;
+        color: #E6EDF3;
+        overflow: hidden;
+      }
+      @keyframes st-pulse {
+        0%, 100% { opacity: 0.45; }
+        50% { opacity: 1; }
+      }
+    </style>
   </head>
   <body class="bg-[#080B0F] text-[#E6EDF3] overflow-hidden select-none antialiased">
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+    <div id="root">
+      <div id="boot-splash" style="width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#080B0F;color:#E6EDF3;font-family:'Chakra Petch',system-ui,sans-serif;text-align:center;padding:24px;box-sizing:border-box;">
+        <div style="font-size:22px;font-weight:700;letter-spacing:0.14em;color:#FFFFFF;">TONYUKUK'UN FEDAİLERİ</div>
+        <div id="boot-status" style="font-size:12px;font-family:'JetBrains Mono',monospace;color:#2DD4BF;letter-spacing:0.08em;animation:st-pulse 1.4s ease-in-out infinite;">3B ARENA YÜKLENİYOR...</div>
+        <button id="boot-recover-btn" type="button" style="display:none;margin-top:8px;padding:10px 18px;background:#13252A;border:1px solid #2DD4BF;color:#2DD4BF;font-family:'JetBrains Mono',monospace;font-size:12px;cursor:pointer;">ÖNBELLEĞİ TEMİZLE &amp; YENİLE</button>
+      </div>
+    </div>
+    <script>
+      (function () {
+        var isPreviewHost =
+          location.hostname === 'localhost' ||
+          location.hostname === '127.0.0.1' ||
+          location.hostname.indexOf('ais-dev-') === 0;
+        // Clear any stale Service Worker (dev-sw.js or sw.js) on dev/preview hosts that can trap reloads
+        if ('serviceWorker' in navigator) {
+          navigator.serviceWorker.getRegistrations().then(function (regs) {
+            var removed = false;
+            var jobs = regs.map(function (reg) {
+              var url = (reg.active && reg.active.scriptURL) || (reg.installing && reg.installing.scriptURL) || (reg.waiting && reg.waiting.scriptURL) || '';
+              if (isPreviewHost || url.indexOf('dev-sw.js') !== -1) {
+                removed = true;
+                return reg.unregister();
+              }
+              return Promise.resolve(false);
+            });
+            return Promise.all(jobs).then(function () {
+              if (removed && 'caches' in window) {
+                return caches.keys().then(function (ks) {
+                  return Promise.all(ks.map(function (k) { return caches.delete(k); }));
+                });
+              }
+            });
+          }).catch(function () {});
+        }
+        function showRecover(msg) {
+          if (window.__SENTINELS_MOUNTED__) return;
+          var st = document.getElementById('boot-status');
+          var btn = document.getElementById('boot-recover-btn');
+          if (st) {
+            st.style.animation = 'none';
+            st.style.color = '#F59E0B';
+            st.textContent = msg || 'Yükleme beklenenden uzun sürdü. Sayfayı yenileyebilirsin.';
+          }
+          if (btn) {
+            btn.style.display = 'inline-block';
+            btn.onclick = function () {
+              var done = function () { window.location.reload(); };
+              Promise.all([
+                'serviceWorker' in navigator
+                  ? navigator.serviceWorker.getRegistrations().then(function (rs) { return Promise.all(rs.map(function (r) { return r.unregister(); })); })
+                  : Promise.resolve(),
+                'caches' in window
+                  ? caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k); })); })
+                  : Promise.resolve()
+              ]).then(done, done);
+            };
+          }
+        }
+        window.__SENTINELS_BOOT_ERROR__ = showRecover;
+        window.addEventListener('error', function (ev) {
+          if (!window.__SENTINELS_MOUNTED__) {
+            showRecover('Başlatma hatası: ' + (ev && ev.message ? ev.message : 'Modül yüklenemedi'));
+          }
+        });
+        window.addEventListener('unhandledrejection', function (ev) {
+          if (!window.__SENTINELS_MOUNTED__) {
+            var reason = ev && ev.reason;
+            var msg = reason && reason.message ? reason.message : String(reason || 'Modül yüklenemedi');
+            showRecover('Başlatma hatası: ' + msg);
+          }
+        });
+        window.setTimeout(function () {
+          if (!window.__SENTINELS_MOUNTED__) {
+            showRecover('Önizleme hazırlanıyor veya bağlantı gecikti. Yenilemek için tıkla.');
+          }
+        }, 14000);
+      })();
+    </script>
+    <script
+      type="module"
+      src="/src/main.tsx"
+      onerror="window.__SENTINELS_BOOT_ERROR__ && window.__SENTINELS_BOOT_ERROR__('Ana oyun modülü yüklenemedi. Önbelleği temizleyip yenile.')"
+    ></script>
   </body>
 </html>
 

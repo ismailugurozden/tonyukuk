@@ -34,6 +34,12 @@ export class TacticalAudio {
   private ambientDroneOsc: OscillatorNode | null = null;
   private ambientDroneGain: GainNode | null = null;
 
+  // Adaptive combat music sequencer state (Neo-Göktürk D-minor pentatonic pulse)
+  private musicEnabled = true;
+  private musicStepAcc = 0;
+  private musicStepIndex = 0;
+  private musicIntensity = 0;
+
   public unlock(): void {
     if (this.ctx) {
       if (this.ctx.state === 'suspended') {
@@ -279,6 +285,109 @@ export class TacticalAudio {
 
   public isMuted(): boolean {
     return this.muted;
+  }
+
+  public setMusicEnabled(enabled: boolean): void {
+    this.musicEnabled = enabled;
+  }
+
+  /**
+   * Advances the procedural Neo-Göktürk adaptive combat score (16th-note pulse).
+   * Intensity 0..1 layers:
+   * - stealth (>0.08): deep D1 sub pulse + sparse kopuz/dombra pentatonic plucks
+   * - skirmish (>=0.34): driving frame-drum/snare groove + bass ostinato
+   * - climax (>=0.66): full war-drum percussion + urgent octave tactical synth arpeggio
+   */
+  public updateCombatMusic(intensity: number, tempoBpm: number, dt: number): void {
+    if (this.muted || !this.musicEnabled || !this.ctx || !this.masterGain || !this.noiseBuffer) {
+      return;
+    }
+    if (this.ctx.state !== 'running') return;
+    this.musicIntensity = this.musicIntensity + (intensity - this.musicIntensity) * Math.min(1, dt * 3.5);
+    if (this.musicIntensity < 0.08) return;
+
+    const stepSec = 60 / Math.max(85, Math.min(148, tempoBpm)) / 4; // 16th note
+    this.musicStepAcc += dt;
+    if (this.musicStepAcc < stepSec) return;
+    this.musicStepAcc -= stepSec;
+
+    const step = this.musicStepIndex % 16;
+    this.musicStepIndex++;
+    const now = this.ctx.currentTime;
+    const lvl = this.musicIntensity;
+
+    // 1. War-drum / Sub-bass heartbeat pulse on strong beats
+    const isKickStep =
+      step === 0 || step === 8 || (lvl >= 0.34 && (step === 6 || step === 14)) || (lvl >= 0.66 && step === 11);
+    if (isKickStep) {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(step === 0 ? 84 : 72, now);
+      osc.frequency.exponentialRampToValueAtTime(34, now + 0.14);
+      const peak = (step === 0 ? 0.11 : 0.08) * (0.4 + lvl * 0.6);
+      g.gain.setValueAtTime(peak, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      osc.connect(g).connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.17);
+    }
+
+    // 2. D-minor pentatonic Kopuz/Dombra pluck ostinato (D3, F3, G3, A3, C4, D4)
+    const kopuzPattern: Array<number | null> = [
+      146.83, null, 220.0, null, 174.61, null, 196.0, 220.0,
+      146.83, null, 261.63, null, 220.0, 196.0, 174.61, null,
+    ];
+    const pluckFreq = kopuzPattern[step];
+    if (pluckFreq && (lvl >= 0.34 || step % 4 === 0)) {
+      const osc = this.ctx.createOscillator();
+      const filter = this.ctx.createBiquadFilter();
+      const g = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(pluckFreq, now);
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(650 + lvl * 1450, now);
+      filter.frequency.exponentialRampToValueAtTime(240, now + 0.16);
+      filter.Q.value = 2.4;
+      const peak = 0.042 * (0.45 + lvl * 0.55);
+      g.gain.setValueAtTime(peak, now);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.18);
+      osc.connect(filter).connect(g).connect(this.masterGain);
+      this.sendToReverb(g, 0.25);
+      osc.start(now);
+      osc.stop(now + 0.19);
+    }
+
+    // 3. Tactical Rim / Frame-Drum Snare layer (skirmish & climax)
+    if (lvl >= 0.34 && (step === 4 || step === 12 || (lvl >= 0.66 && step === 15))) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(step === 15 ? 2400 : 1380, now);
+      bp.Q.value = 2.2;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.055 * lvl, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+      src.connect(bp).connect(g).connect(this.masterGain);
+      src.start(now);
+      src.stop(now + 0.095);
+    }
+
+    // 4. Climax High-Tension Synth Pulse (bomb planted / multi-kill / heavy firefight)
+    if (lvl >= 0.66 && step % 2 === 0) {
+      const arpNotes = [293.66, 349.23, 440.0, 523.25, 440.0, 392.0, 349.23, 329.63];
+      const f = arpNotes[(step / 2) % arpNotes.length];
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, now);
+      g.gain.setValueAtTime(0.032 * lvl, now);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.11);
+      osc.connect(g).connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.12);
+    }
   }
 
   public setAmbientBiome(mapId: MapId | null): void {
@@ -555,18 +664,109 @@ export class TacticalAudio {
   public playHitmarker(headshot: boolean, kill: boolean): void {
     if (this.muted || !this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
+    // Crisp primary confirmation ping
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = headshot ? 'triangle' : 'sine';
-    osc.frequency.setValueAtTime(headshot ? 1950 : 920, now);
+    osc.frequency.setValueAtTime(headshot ? 2050 : 940, now);
     if (kill) {
-      osc.frequency.setValueAtTime(headshot ? 2450 : 1320, now + 0.045);
+      osc.frequency.setValueAtTime(headshot ? 2620 : 1380, now + 0.042);
     }
-    gain.gain.setValueAtTime(headshot ? 0.3 : 0.2, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + (kill ? 0.16 : 0.075));
+    gain.gain.setValueAtTime(headshot ? 0.32 : 0.21, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + (kill ? 0.17 : 0.075));
     osc.connect(gain).connect(this.masterGain);
     osc.start(now);
-    osc.stop(now + 0.18);
+    osc.stop(now + 0.19);
+
+    // Tactile helmet/ceramic crunch on headshots
+    if (headshot && this.noiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'bandpass';
+      hp.frequency.setValueAtTime(3400, now);
+      hp.Q.value = 2.4;
+      const cg = this.ctx.createGain();
+      cg.gain.setValueAtTime(0.24, now);
+      cg.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
+      src.connect(hp).connect(cg).connect(this.masterGain);
+      src.start(now);
+      src.stop(now + 0.075);
+    }
+
+    // Deep sub-punch confirm on elimination
+    if (kill) {
+      const sub = this.ctx.createOscillator();
+      const sg = this.ctx.createGain();
+      sub.type = 'sine';
+      sub.frequency.setValueAtTime(145, now);
+      sub.frequency.exponentialRampToValueAtTime(48, now + 0.11);
+      sg.gain.setValueAtTime(0.24, now);
+      sg.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+      sub.connect(sg).connect(this.masterGain);
+      sub.start(now);
+      sub.stop(now + 0.13);
+    }
+  }
+
+  public playWeaponDraw(): void {
+    if (this.muted || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    // Cloth/sling rustle + crisp steel bolt seating click
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(980, now);
+    bp.frequency.exponentialRampToValueAtTime(1650, now + 0.11);
+    bp.Q.value = 1.6;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.08, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    src.connect(bp).connect(g).connect(this.masterGain);
+    src.start(now);
+    src.stop(now + 0.13);
+
+    const click = this.ctx.createOscillator();
+    const cg = this.ctx.createGain();
+    click.type = 'triangle';
+    click.frequency.setValueAtTime(1520, now + 0.09);
+    click.frequency.exponentialRampToValueAtTime(720, now + 0.135);
+    cg.gain.setValueAtTime(0.095, now + 0.09);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    click.connect(cg).connect(this.masterGain);
+    click.start(now + 0.09);
+    click.stop(now + 0.15);
+  }
+
+  public playGrenadeBounce(distanceMeters: number): void {
+    if (this.muted || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const atten = Math.max(0.15, 1 / (1 + distanceMeters * 0.1));
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(1420 + Math.random() * 280, now);
+    osc.frequency.exponentialRampToValueAtTime(520, now + 0.055);
+    g.gain.setValueAtTime(0.16 * atten, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
+    osc.connect(g).connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.07);
+  }
+
+  public playGrenadeWarningBeep(urgent: boolean): void {
+    if (this.muted || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(urgent ? 2280 : 1760, now);
+    g.gain.setValueAtTime(urgent ? 0.11 : 0.075, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    osc.connect(g).connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.07);
   }
 
   public playDamageTaken(armorBroken: boolean): void {
@@ -1087,6 +1287,150 @@ export class TacticalAudio {
     this.sendToReverb(nGain, Math.min(0.65, 0.28 + distanceMeters * 0.015));
     noise.start(now);
     noise.stop(now + 1.08);
+  }
+
+  public playShieldRicochet(): void {
+    if (this.muted || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    // Sharp tungsten-on-ceramic metallic ricochet ping
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    const base = 2400 + Math.random() * 550;
+    osc.frequency.setValueAtTime(base, now);
+    osc.frequency.exponentialRampToValueAtTime(base * 0.42, now + 0.14);
+    gain.gain.setValueAtTime(0.2, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    osc.connect(gain).connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.17);
+
+    // Metallic overtone clang
+    const clang = this.ctx.createOscillator();
+    const cGain = this.ctx.createGain();
+    clang.type = 'sawtooth';
+    clang.frequency.setValueAtTime(980, now);
+    clang.frequency.exponentialRampToValueAtTime(520, now + 0.08);
+    cGain.gain.setValueAtTime(0.08, now);
+    cGain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    clang.connect(cGain).connect(this.masterGain);
+    clang.start(now);
+    clang.stop(now + 0.1);
+  }
+
+  public playShieldShatter(): void {
+    if (this.muted || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    // Heavy steel-ceramic fracture burst
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'bandpass';
+    hp.frequency.setValueAtTime(2200, now);
+    hp.frequency.exponentialRampToValueAtTime(620, now + 0.34);
+    hp.Q.value = 1.6;
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.32, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+    src.connect(hp).connect(gain).connect(this.masterGain);
+    src.start(now);
+    src.stop(now + 0.38);
+
+    // Low impact punch
+    const sub = this.ctx.createOscillator();
+    const sGain = this.ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(160, now);
+    sub.frequency.exponentialRampToValueAtTime(38, now + 0.24);
+    sGain.gain.setValueAtTime(0.34, now);
+    sGain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+    sub.connect(sGain).connect(this.masterGain);
+    sub.start(now);
+    sub.stop(now + 0.28);
+  }
+
+  public playFinisherExecute(): void {
+    if (this.muted || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    // Razor Kama air whoosh
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(900, now);
+    bp.frequency.exponentialRampToValueAtTime(3600, now + 0.14);
+    bp.frequency.exponentialRampToValueAtTime(520, now + 0.34);
+    bp.Q.value = 2.4;
+    const nGain = this.ctx.createGain();
+    nGain.gain.setValueAtTime(0.001, now);
+    nGain.gain.linearRampToValueAtTime(0.28, now + 0.08);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+    src.connect(bp).connect(nGain).connect(this.masterGain);
+    src.start(now);
+    src.stop(now + 0.38);
+
+    // Visceral impact bass drop + Göktürk steel ring at strike peak
+    const strikeAt = now + 0.22;
+    const sub = this.ctx.createOscillator();
+    const sGain = this.ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(135, strikeAt);
+    sub.frequency.exponentialRampToValueAtTime(30, strikeAt + 0.36);
+    sGain.gain.setValueAtTime(0.45, strikeAt);
+    sGain.gain.exponentialRampToValueAtTime(0.001, strikeAt + 0.38);
+    sub.connect(sGain).connect(this.masterGain);
+    sub.start(strikeAt);
+    sub.stop(strikeAt + 0.4);
+
+    const ring = this.ctx.createOscillator();
+    const rGain = this.ctx.createGain();
+    ring.type = 'triangle';
+    ring.frequency.setValueAtTime(1480, strikeAt);
+    ring.frequency.exponentialRampToValueAtTime(1120, strikeAt + 0.28);
+    rGain.gain.setValueAtTime(0.14, strikeAt);
+    rGain.gain.exponentialRampToValueAtTime(0.001, strikeAt + 0.3);
+    ring.connect(rGain).connect(this.masterGain);
+    ring.start(strikeAt);
+    ring.stop(strikeAt + 0.32);
+  }
+
+  public playReflexFocus(entering: boolean): void {
+    if (this.muted || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    if (entering) {
+      osc.frequency.setValueAtTime(520, now);
+      osc.frequency.exponentialRampToValueAtTime(58, now + 0.42);
+      gain.gain.setValueAtTime(0.32, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+    } else {
+      osc.frequency.setValueAtTime(84, now);
+      osc.frequency.exponentialRampToValueAtTime(460, now + 0.24);
+      gain.gain.setValueAtTime(0.22, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    }
+    osc.connect(gain).connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.5);
+  }
+
+  public playStyleMedal(): void {
+    if (this.muted || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    [659.25, 987.77].forEach((freq, idx) => {
+      const t0 = now + idx * 0.045;
+      const osc = this.ctx!.createOscillator();
+      const gain = this.ctx!.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t0);
+      gain.gain.setValueAtTime(0.11, t0);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.22);
+      osc.connect(gain).connect(this.masterGain!);
+      osc.start(t0);
+      osc.stop(t0 + 0.24);
+    });
   }
 
   public dispose(): void {

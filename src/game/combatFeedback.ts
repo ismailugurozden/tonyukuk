@@ -90,3 +90,35 @@ export function computeInspectPose(progress: number): InspectPose {
     rotZ: 0.42 * env - slowRoll,
   };
 }
+
+export interface CombatShockGrading {
+  /** Rec.709 luminance desaturation factor in [0, 0.42] for TSL post-processing. */
+  desaturation: number;
+  /** Animated TSL sensor ISO grain amplitude (0 when baseGrain <= 0). */
+  grainStrength: number;
+}
+
+/**
+ * Pure Bodycam / Unrecord combat shock curve driven by gunfire suppression (0..1)
+ * and critical vitality (<35% HP). Respects graphics quality by returning zero
+ * when the quality preset disables post-grain (`baseGrain <= 0`).
+ */
+export function computeCombatShockGrading(
+  suppression: number,
+  hp: number,
+  maxHp: number,
+  baseGrain: number
+): CombatShockGrading {
+  const safeBase = Math.max(0, baseGrain);
+  if (safeBase <= 0) {
+    return { desaturation: 0, grainStrength: 0 };
+  }
+  const sup = clamp(Number.isFinite(suppression) ? suppression : 0, 0, 1);
+  const hpRatio = maxHp > 0 ? clamp(hp / maxHp, 0, 1) : 1;
+  const lowHpFactor = hpRatio < 0.35 ? clamp((0.35 - hpRatio) / 0.35, 0, 1) : 0;
+
+  const desaturation = clamp(sup * 0.24 + lowHpFactor * 0.28, 0, 0.42);
+  const grainStrength = clamp(safeBase + sup * 0.022 + lowHpFactor * 0.018, safeBase, 0.068);
+  return { desaturation, grainStrength };
+}
+

@@ -3,7 +3,13 @@ import { t, type LocaleCode } from '../localization/locales';
 import { GAME_MODE_LIST } from '../game/rules';
 import { OPERATOR_LIST, OPERATORS } from '../game/operators';
 import { PRIMARY_WEAPON_IDS, WEAPONS } from '../game/weapons';
+import { computeRankInfo, type CareerProfile } from '../game/careerStats';
+import { DEFAULT_COMBAT_SETTINGS, type PlayerCombatSettings } from '../game/playerSettings';
+import type { BotDifficultyId } from '../game/botDifficulty';
 import type { GameModeId, OperatorId, WeaponId } from '../game/types';
+
+import { computeRankedLeague } from '../game/rankedLeague';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface TitleOverlayProps {
   locale: LocaleCode;
@@ -16,9 +22,29 @@ interface TitleOverlayProps {
   onSelectWeapon: (wpn: WeaponId) => void;
   onDeploy: () => void;
   onOpenGunsmith: () => void;
+  onOpenQuickMatch?: () => void;
+  onOpenLeaderboard?: () => void;
+  onOpenMobilePlan?: () => void;
+  touchHudEnabled?: boolean;
+  onToggleTouchHud?: () => void;
+  cloudUser?: { uid: string; displayName: string | null } | null;
+  authBusy?: boolean;
+  onSignInCloud?: () => void;
   muted: boolean;
   onToggleMute: () => void;
+  careerProfile?: CareerProfile;
+  combatSettings?: PlayerCombatSettings;
+  onUpdateCombatSettings?: (partial: Partial<PlayerCombatSettings>) => void;
 }
+
+const DIFF_OPTIONS: Array<{
+  id: BotDifficultyId;
+  labelKey: 'UI_DIFF_RECRUIT' | 'UI_DIFF_VETERAN' | 'UI_DIFF_ELITE';
+}> = [
+  { id: 'recruit', labelKey: 'UI_DIFF_RECRUIT' },
+  { id: 'veteran', labelKey: 'UI_DIFF_VETERAN' },
+  { id: 'elite', labelKey: 'UI_DIFF_ELITE' },
+];
 
 export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   locale,
@@ -31,30 +57,91 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onSelectWeapon,
   onDeploy,
   onOpenGunsmith,
+  onOpenQuickMatch,
+  onOpenLeaderboard,
+  onOpenMobilePlan,
+  touchHudEnabled = false,
+  onToggleTouchHud,
+  cloudUser = null,
+  authBusy = false,
+  onSignInCloud,
   muted,
   onToggleMute,
+  careerProfile,
+  combatSettings = DEFAULT_COMBAT_SETTINGS,
+  onUpdateCombatSettings,
 }) => {
   const activeOp = OPERATORS[selectedOperator];
   const activeModeObj = GAME_MODE_LIST.find((m) => m.id === selectedMode) ?? GAME_MODE_LIST[0];
+  const rankInfo = careerProfile ? computeRankInfo(careerProfile.xp) : null;
+  const leagueInfo = careerProfile ? computeRankedLeague(careerProfile.rankedPoints ?? 1000) : null;
 
   return (
     <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between">
-      {/* Left-third calm atmospheric gradient scrim so title & controls stay crisp over live 3D arena */}
+      {/* Mobile full-width atmospheric scrim for crisp edge-to-edge readability */}
+      <div className="absolute inset-0 md:hidden bg-[#070a0e]/82 pointer-events-none" />
+      {/* Desktop left-third calm atmospheric gradient scrim so title & controls stay crisp over live 3D arena */}
       <div
-        className="absolute inset-y-0 left-0 w-full md:w-[54%] pointer-events-none"
+        className="hidden md:block absolute inset-y-0 left-0 w-[56%] pointer-events-none"
         style={{
           background:
-            'linear-gradient(90deg, rgba(7,10,14,0.92) 0%, rgba(7,10,14,0.78) 62%, rgba(7,10,14,0.0) 100%)',
+            'linear-gradient(90deg, rgba(6,10,15,0.92) 0%, rgba(6,10,15,0.80) 56%, rgba(6,10,15,0.28) 82%, rgba(6,10,15,0.0) 100%)',
         }}
       />
 
-      {/* Top Utility Strip (Language & Audio only — no website navbar!) */}
-      <div className="relative z-10 flex items-center justify-end gap-2 px-6 pt-5 pointer-events-auto">
+      {/* Top Utility Strip (Ranked League / Leaderboard, Optional Cloud Account, Language & Audio) */}
+      <div className="relative z-10 flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 px-3 sm:px-6 pt-3 sm:pt-5 pb-1 shrink-0 pointer-events-auto">
+        {rankInfo && leagueInfo && (
+          <button
+            type="button"
+            onClick={onOpenLeaderboard}
+            className="tactical-cut-sm px-2.5 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs font-mono tracking-wider bg-[#10161e]/90 border border-[#f59e0b]/45 text-[#fde68a] hover:bg-[#19222e] transition-colors cursor-pointer whitespace-nowrap tabular-nums"
+            data-testid="title-career-rank"
+          >
+            <span className="text-[#f59e0b] font-bold">LV.{rankInfo.level}</span>
+            <span className="text-[#64748b] mx-1.5">·</span>
+            <span style={{ color: leagueInfo.tier.colorHex }}>
+              {locale === 'tr-TR' ? leagueInfo.tier.nameTr : leagueInfo.tier.nameEn}
+            </span>
+            <span className="text-[#64748b] mx-1.5">·</span>
+            <span className="text-white">{leagueInfo.rp} RP</span>
+          </button>
+        )}
+        {onSignInCloud && (
+          <button
+            type="button"
+            disabled={authBusy}
+            onClick={cloudUser ? onOpenLeaderboard : onSignInCloud}
+            data-testid="title-cloud-account-btn"
+            className={`tactical-cut-sm px-2.5 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs font-mono font-semibold tracking-wider border transition-colors cursor-pointer whitespace-nowrap ${
+              cloudUser
+                ? 'bg-[#13252a]/90 border-[#2dd4bf]/60 text-[#2dd4bf]'
+                : 'bg-[#10161e]/90 border-white/20 text-[#e2e8f0] hover:border-[#2dd4bf]/60 hover:text-white'
+            }`}
+          >
+            {cloudUser
+              ? `${t(locale, 'UI_CLOUD_SYNCED')} · ${(cloudUser.displayName ?? 'FEDAI').split(' ')[0]}`
+              : authBusy
+              ? '...'
+              : t(locale, 'UI_CLOUD_ACCOUNT')}
+          </button>
+        )}
+        {onOpenMobilePlan && (
+          <button
+            type="button"
+            onClick={onOpenMobilePlan}
+            data-testid="title-mobile-plan-btn"
+            className="tactical-cut-sm px-2.5 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs font-mono font-semibold tracking-wider bg-[#13252a]/92 border border-[#2dd4bf]/60 text-[#2dd4bf] hover:bg-[#1a343b] transition-colors cursor-pointer whitespace-nowrap"
+          >
+            {t(locale, 'UI_CTA_MOBILE_PLAN')}
+          </button>
+        )}
+        <PWAInstallButton locale={locale} />
         <button
           type="button"
           onClick={onToggleLocale}
           aria-label="Switch Language"
-          className="tactical-cut-sm px-3.5 py-2 text-xs font-mono font-semibold tracking-wider bg-[#10161e]/90 border border-[#2dd4bf]/35 text-[#2dd4bf] hover:bg-[#18222e] transition-colors cursor-pointer whitespace-nowrap"
+          className="tactical-cut-sm px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-[11px] sm:text-xs font-mono font-semibold tracking-wider bg-[#10161e]/90 border border-[#2dd4bf]/35 text-[#2dd4bf] hover:bg-[#18222e] transition-colors cursor-pointer whitespace-nowrap"
         >
           {locale === 'tr-TR' ? 'TR / EN' : 'EN / TR'}
         </button>
@@ -62,15 +149,15 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           type="button"
           onClick={onToggleMute}
           aria-label={muted ? t(locale, 'UI_HUD_UNMUTE') : t(locale, 'UI_HUD_MUTE')}
-          className="tactical-cut-sm px-3 py-2 text-xs font-mono font-semibold bg-[#10161e]/90 border border-white/15 text-[#cbd5e1] hover:text-white hover:border-white/30 transition-colors cursor-pointer whitespace-nowrap"
+          className="tactical-cut-sm px-2.5 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs font-mono font-semibold bg-[#10161e]/90 border border-white/15 text-[#cbd5e1] hover:text-white hover:border-white/30 transition-colors cursor-pointer whitespace-nowrap"
         >
           {muted ? t(locale, 'UI_HUD_UNMUTE') : t(locale, 'UI_HUD_MUTE')}
         </button>
       </div>
 
       {/* Main Asymmetric Left Command Column */}
-      <div className="relative z-10 flex-1 flex items-center px-6 md:px-12 py-2 overflow-y-auto">
-        <div className="w-full max-w-[490px] pointer-events-auto space-y-5">
+      <div className="relative z-10 flex-1 min-h-0 flex flex-col px-4 sm:px-6 md:px-12 pt-3 pb-6 sm:py-4 overflow-y-auto pointer-events-auto">
+        <div className="w-full max-w-[476px] my-auto space-y-3 sm:space-y-3.5">
           {/* Bespoke Inline SVG Neo-Göktürk Crest + Title Lockup */}
           <div className="space-y-2.5">
             <div className="flex items-center gap-3.5">
@@ -137,10 +224,10 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     key={m.id}
                     type="button"
                     onClick={() => onSelectMode(m.id)}
-                    className={`tactical-cut-sm text-left px-3 py-2.5 border transition-colors cursor-pointer ${
+                    className={`tactical-cut-sm text-left px-3 py-2 border transition-colors cursor-pointer ${
                       active
-                        ? 'bg-[#13252a]/95 border-[#2dd4bf] text-white'
-                        : 'bg-[#0e141c]/88 border-white/10 text-[#cbd5e1] hover:border-white/25'
+                        ? 'bg-[#0f262b]/90 border-[#2dd4bf] text-white shadow-[inset_2px_0_0_#2dd4bf]'
+                        : 'bg-[#080e15]/74 border-white/[0.11] text-[#cbd5e1] hover:border-white/25 hover:bg-[#0d1520]/84'
                     }`}
                   >
                     <div
@@ -179,10 +266,10 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     key={op.id}
                     type="button"
                     onClick={() => onSelectOperator(op.id)}
-                    className={`tactical-cut-sm px-2 py-2 text-center border transition-colors cursor-pointer ${
+                    className={`tactical-cut-sm px-2 py-1.5 text-center border transition-colors cursor-pointer ${
                       active
-                        ? 'bg-[#1a1f28]/95 border-[#f59e0b] text-white'
-                        : 'bg-[#0e141c]/88 border-white/10 text-[#94a3b8] hover:text-white hover:border-white/25'
+                        ? 'bg-[#1c1812]/90 border-[#f59e0b] text-white shadow-[inset_0_-2px_0_#f59e0b]'
+                        : 'bg-[#080e15]/74 border-white/[0.11] text-[#94a3b8] hover:text-white hover:border-white/25'
                     }`}
                   >
                     <div
@@ -198,13 +285,13 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 );
               })}
             </div>
-            <div className="bg-[#0d131a]/90 border border-white/10 px-3 py-2 text-xs space-y-1">
+            <div className="bg-[#080e15]/78 border-l-2 border-[#2dd4bf]/70 border-y border-r border-y-white/[0.08] border-r-white/[0.08] px-3 py-1.5 text-xs space-y-0.5">
               <div className="text-[#e2e8f0]">
-                <span className="font-mono text-[#2dd4bf] mr-1.5">[X]</span>
+                <span className="font-mono text-[#2dd4bf] font-semibold mr-1.5">[X]</span>
                 {t(locale, activeOp.activeKey)}
               </div>
               <div className="text-[#94a3b8]">
-                <span className="font-mono text-[#f59e0b] mr-1.5">P</span>
+                <span className="font-mono text-[#f59e0b] font-semibold mr-1.5">P</span>
                 {t(locale, activeOp.passiveKey)}
               </div>
             </div>
@@ -241,21 +328,93 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             </div>
           </div>
 
-          {/* Primary Deploy CTA + Gunsmith CTA (<= 2 actions) */}
-          <div className="flex items-center gap-3 pt-1">
+          {/* Compact Bot Difficulty & Allied Fireteam Row */}
+          {onUpdateCombatSettings && (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 bg-[#080e15]/76 border border-white/[0.11] px-3 py-2"
+              data-testid="title-bot-controls"
+            >
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] font-semibold tracking-wider text-[#cbd5e1] mr-1">
+                  {t(locale, 'UI_BOT_DIFFICULTY')}
+                </span>
+                {DIFF_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onUpdateCombatSettings({ botDifficulty: opt.id })}
+                    className={`px-2 py-1 text-[11px] font-mono border cursor-pointer ${
+                      combatSettings.botDifficulty === opt.id
+                        ? opt.id === 'elite'
+                          ? 'bg-[#f59e0b]/20 border-[#f59e0b] text-[#fde68a]'
+                          : 'bg-[#2dd4bf]/20 border-[#2dd4bf] text-[#2dd4bf]'
+                        : 'bg-[#111822] border-white/10 text-[#94a3b8] hover:text-white'
+                    }`}
+                  >
+                    {t(locale, opt.labelKey)}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateCombatSettings({ alliesEnabled: !combatSettings.alliesEnabled })
+                  }
+                  className={`px-2.5 py-1 text-[11px] font-mono border cursor-pointer whitespace-nowrap ${
+                    combatSettings.alliesEnabled
+                      ? 'bg-[#2dd4bf]/15 border-[#2dd4bf]/70 text-[#2dd4bf]'
+                      : 'bg-[#111822] border-white/15 text-[#94a3b8] hover:text-white'
+                  }`}
+                >
+                  {t(locale, 'UI_ALLIES_LABEL')}:{' '}
+                  {combatSettings.alliesEnabled ? t(locale, 'UI_GFX_ON') : t(locale, 'UI_GFX_OFF')}
+                </button>
+                {onToggleTouchHud && (
+                  <button
+                    type="button"
+                    data-testid="title-touch-hud-toggle"
+                    onClick={onToggleTouchHud}
+                    className={`px-2.5 py-1 text-[11px] font-mono border cursor-pointer whitespace-nowrap ${
+                      touchHudEnabled
+                        ? 'bg-[#f59e0b]/20 border-[#f59e0b] text-[#fde68a]'
+                        : 'bg-[#111822] border-white/15 text-[#94a3b8] hover:text-white'
+                    }`}
+                  >
+                    {locale === 'tr-TR' ? 'Dokunmatik' : 'Touch'}:{' '}
+                    {touchHudEnabled ? t(locale, 'UI_GFX_ON') : t(locale, 'UI_GFX_OFF')}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Primary Deploy CTA + Online Quick Match + Gunsmith */}
+          <div className="flex flex-wrap items-center gap-2.5 pt-1">
             <button
               type="button"
               data-start="true"
               onClick={onDeploy}
-              className="tactical-cut flex-1 py-3.5 px-6 bg-[#2dd4bf] hover:bg-[#5eead4] text-[#071015] font-bold tracking-wider text-sm md:text-base transition-colors cursor-pointer whitespace-nowrap"
+              className="tactical-cut flex-1 min-w-[165px] py-3.5 px-5 bg-[#2dd4bf] hover:bg-[#5eead4] text-[#051014] font-bold tracking-[0.09em] text-sm md:text-base transition-colors cursor-pointer whitespace-nowrap shadow-[0_0_24px_rgba(45,212,191,0.28)]"
               style={{ fontFamily: 'var(--font-display)' }}
             >
               {t(locale, 'UI_CTA_DEPLOY')}
             </button>
+            {onOpenQuickMatch && (
+              <button
+                type="button"
+                data-testid="title-quickmatch-btn"
+                onClick={onOpenQuickMatch}
+                className="tactical-cut py-3.5 px-4 bg-[#0d2026]/88 hover:bg-[#16343c] border border-[#2dd4bf]/70 text-[#5eead4] font-semibold tracking-wide text-sm transition-colors cursor-pointer whitespace-nowrap"
+                style={{ fontFamily: 'var(--font-display)' }}
+              >
+                {t(locale, 'UI_CTA_QUICKMATCH')}
+              </button>
+            )}
             <button
               type="button"
               onClick={onOpenGunsmith}
-              className="tactical-cut py-3.5 px-5 bg-[#131a23]/95 hover:bg-[#1c2633] border border-[#f59e0b]/60 text-[#f59e0b] font-semibold tracking-wide text-sm transition-colors cursor-pointer whitespace-nowrap"
+              className="tactical-cut py-3.5 px-4 bg-[#0d141d]/88 hover:bg-[#1a2432] border border-[#f59e0b]/65 text-[#fbbf24] font-semibold tracking-wide text-sm transition-colors cursor-pointer whitespace-nowrap"
               style={{ fontFamily: 'var(--font-display)' }}
             >
               {t(locale, 'UI_CTA_GUNSMITH')}
@@ -264,9 +423,15 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         </div>
       </div>
 
-      {/* Single Flat Borderless Control-Hint Line at Bottom Safe Margin */}
-      <div className="relative z-10 px-6 pb-4 pt-6 bg-gradient-to-t from-black/75 via-black/35 to-transparent text-center md:text-left">
-        <p className="text-[11px] font-mono text-[#cbd5e1] hud-text-shadow truncate">
+      {/* Single Flat Borderless Control-Hint Line at Bottom Safe Margin (desktop/tablet) */}
+      <div
+        className="hidden sm:block relative z-10 px-6 md:px-12 pb-3.5 pt-7 shrink-0 text-center md:text-left"
+        style={{
+          background:
+            'linear-gradient(0deg, rgba(4,7,11,0.94) 0%, rgba(4,7,11,0.68) 58%, rgba(4,7,11,0.0) 100%)',
+        }}
+      >
+        <p className="text-[11px] font-mono text-[#e2e8f0]/95 tracking-[0.02em] hud-text-shadow truncate">
           {t(locale, 'UI_CONTROL_HINTS')}
         </p>
       </div>
