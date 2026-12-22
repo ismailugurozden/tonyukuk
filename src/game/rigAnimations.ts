@@ -84,23 +84,27 @@ export function computeMechanicalReloadRig(
 
   if (t < 0.18) {
     const k = smoothstep(0.0, 0.18, t);
+    // Subtle wrist flick anticipation right as thumb hits the magazine release latch
+    const latchFlick = smoothstep(0.11, 0.18, t);
     leftHandOffsetX = magReachX * k;
-    leftHandOffsetY = magReachY * k;
+    leftHandOffsetY = magReachY * k - latchFlick * 0.008;
     leftHandOffsetZ = magReachZ * k;
-    leftHandRotX = 0.22 * k;
-    leftHandRotZ = -0.18 * k;
+    leftHandRotX = 0.22 * k + latchFlick * 0.06;
+    leftHandRotZ = -0.18 * k - latchFlick * 0.07;
   } else if (t < 0.46) {
     const k = smoothstep(0.18, 0.46, t);
+    const arc = Math.sin(k * Math.PI);
+    magOffsetX = -0.012 * arc;
     magOffsetY = -dropDepth * k;
-    magOffsetZ = (isPistol ? 0.045 : -0.03) * k;
+    magOffsetZ = (isPistol ? 0.045 : -0.03) * k - 0.008 * arc;
     magRotX = (isPistol ? 0.32 : -0.26) * k;
-    magRotZ = -0.12 * k;
+    magRotZ = -0.12 * k - 0.06 * arc;
 
-    leftHandOffsetX = magReachX - 0.025 * k;
+    leftHandOffsetX = magReachX - 0.025 * k - 0.01 * arc;
     leftHandOffsetY = magReachY - dropDepth * 0.85 * k;
     leftHandOffsetZ = magReachZ + (isPistol ? 0.03 : -0.02) * k;
-    leftHandRotX = 0.22 + 0.18 * k;
-    leftHandRotZ = -0.18 - 0.2 * k;
+    leftHandRotX = 0.28 + 0.14 * k;
+    leftHandRotZ = -0.25 - 0.15 * k;
   } else if (t < 0.54) {
     // Magazine swapped off-frame at bottom of reach
     magVisible = false;
@@ -111,43 +115,47 @@ export function computeMechanicalReloadRig(
     leftHandRotX = 0.38;
     leftHandRotZ = -0.35;
   } else if (t < 0.76) {
-    // Fresh magazine rises smoothly and seats with crisp lock-in detent
-    const k = smoothstep(0.54, 0.74, t);
+    // Fresh magazine rises on a subtle curved arc and locks with crisp double-detent seat
+    const k = smoothstep(0.54, 0.73, t);
     const inv = 1 - k;
-    const seatOvershoot = t > 0.72 ? Math.sin(smoothstep(0.72, 0.76, t) * Math.PI) * 0.008 : 0;
-    magOffsetY = -dropDepth * inv + seatOvershoot;
+    const seatCurve = Math.sin(smoothstep(0.71, 0.76, t) * Math.PI);
+    const seatOvershoot = seatCurve * 0.011;
+    const tapCheck = t > 0.735 ? Math.sin(smoothstep(0.735, 0.76, t) * Math.PI) * 0.004 : 0;
+    magOffsetX = 0.01 * Math.sin(k * Math.PI) * inv;
+    magOffsetY = -dropDepth * inv + seatOvershoot - tapCheck;
     magOffsetZ = (isPistol ? 0.035 : -0.025) * inv;
     magRotX = (isPistol ? 0.24 : -0.2) * inv;
 
     leftHandOffsetX = magReachX - 0.02 * inv;
     leftHandOffsetY = magReachY - dropDepth * 0.82 * inv + seatOvershoot;
     leftHandOffsetZ = magReachZ;
-    leftHandRotX = 0.24 + 0.14 * inv;
+    leftHandRotX = 0.24 + 0.14 * inv - seatCurve * 0.05;
     leftHandRotZ = -0.2 - 0.14 * inv;
   } else {
-    // Stage 4: Support hand sweeps to charging handle, racks bolt, returns to handguard
+    // Stage 4: Support hand sweeps to charging handle, racks bolt firmly, slaps/returns to forend
     const kRackIn = smoothstep(0.76, 0.84, t);
     const kPull = smoothstep(0.84, 0.90, t);
-    const kRelease = smoothstep(0.90, 0.95, t);
+    const kRelease = smoothstep(0.90, 0.945, t);
     const kReturn = smoothstep(0.90, 1.0, t);
 
     const handleZ = isPistol ? 0.02 : 0.24;
     const handleY = isPistol ? 0.045 : 0.055;
     const handleX = -0.028;
 
-    chargingPull = clamp(kPull * (1 - kRelease), 0, 1);
+    const releaseSnap = kRelease > 0 && kRelease < 1 ? Math.sin(kRelease * Math.PI) * 0.04 : 0;
+    chargingPull = clamp(kPull * (1 - kRelease) - releaseSnap * 0.25, 0, 1);
 
     const activeWeight = 1 - kReturn;
     const blendFromMag = 1 - kRackIn;
     const targetX = magReachX * blendFromMag + handleX * kRackIn;
     const targetY = magReachY * blendFromMag + handleY * kRackIn;
-    const targetZ = magReachZ * blendFromMag + (handleZ + chargingPull * 0.052) * kRackIn;
+    const targetZ = magReachZ * blendFromMag + (handleZ + chargingPull * 0.056) * kRackIn;
 
     leftHandOffsetX = targetX * activeWeight;
     leftHandOffsetY = targetY * activeWeight;
     leftHandOffsetZ = targetZ * activeWeight;
-    leftHandRotX = (-0.18 * kRackIn + 0.22 * blendFromMag) * activeWeight;
-    leftHandRotZ = (0.28 * kRackIn - 0.2 * blendFromMag) * activeWeight;
+    leftHandRotX = (-0.2 * kRackIn + 0.22 * blendFromMag) * activeWeight;
+    leftHandRotZ = (0.32 * kRackIn - 0.2 * blendFromMag) * activeWeight;
   }
 
   return {
@@ -187,38 +195,43 @@ export function computeMeleeSlashPose(progress: number): MeleeSlashPose {
 
   if (t < 0.22) {
     const k = smoothstep(0, 0.22, t);
+    const coil = k * k;
     return {
-      posX: 0.09 * k,
-      posY: 0.075 * k,
-      posZ: 0.06 * k,
-      rotX: 0.42 * k,
-      rotY: -0.35 * k,
-      rotZ: -0.58 * k,
+      posX: 0.095 * k,
+      posY: 0.078 * k,
+      posZ: 0.068 * coil,
+      rotX: 0.44 * k,
+      rotY: -0.38 * k,
+      rotZ: -0.62 * k,
     };
   }
 
   if (t < 0.56) {
     const k = smoothstep(0.22, 0.56, t);
+    // Snappy whip acceleration during blade strike
+    const whip = Math.pow(k, 0.82);
     const arc = Math.sin(k * Math.PI);
     return {
-      posX: 0.09 - 0.34 * k,
-      posY: 0.075 - 0.16 * k + 0.03 * arc,
-      posZ: 0.06 - 0.22 * arc,
-      rotX: 0.42 - 1.38 * k,
-      rotY: -0.35 + 1.05 * k,
-      rotZ: -0.58 + 1.62 * k,
+      posX: 0.095 - 0.36 * whip,
+      posY: 0.078 - 0.165 * whip + 0.036 * arc,
+      posZ: 0.068 - 0.24 * arc,
+      rotX: 0.44 - 1.42 * whip,
+      rotY: -0.38 + 1.12 * whip,
+      rotZ: -0.62 + 1.68 * whip,
     };
   }
 
   const k = smoothstep(0.56, 1.0, t);
   const inv = 1 - k;
+  // Subtle wrist flourish twirl on recovery back to ready stance
+  const flourish = Math.sin(k * Math.PI) * 0.085;
   return {
-    posX: -0.25 * inv,
-    posY: -0.085 * inv,
-    posZ: 0.06 * inv,
-    rotX: -0.96 * inv,
-    rotY: 0.7 * inv,
-    rotZ: 1.04 * inv,
+    posX: -0.265 * inv,
+    posY: -0.087 * inv + flourish * 0.2,
+    posZ: 0.068 * inv,
+    rotX: -0.98 * inv,
+    rotY: 0.74 * inv,
+    rotZ: 1.06 * inv + flourish,
   };
 }
 
@@ -285,28 +298,41 @@ export function computeCombatantRigPose(input: CombatantPoseInput): CombatantRig
   const leftKneeX = clamp(crouchKneeBias + leftLift * 0.68 + Math.max(0, -strideSin) * 0.22 * move, 0, 1.35);
   const rightKneeX = clamp(crouchKneeBias + rightLift * 0.68 + Math.max(0, strideSin) * 0.22 * move, 0, 1.35);
 
-  // Upper body breathing, stride bob & counter-twist, combat lean, and hit flinch
-  const breath = Math.sin(input.timeSec * 2.2) * 0.012;
-  const strideBob = Math.abs(strideSin) * 0.032 * Math.min(1, move);
+  // Upper body asymmetric breathing (faster inhale / softer exhale), smooth cosine heel-strike bob,
+  // natural stance-leg hip roll, shoulder counter-twist, combat lean, and hit flinch
+  const breathCycle = Math.sin(input.timeSec * 2.05) + 0.28 * Math.sin(input.timeSec * 4.1 - 0.65);
+  const breathAmp = 0.011 * (1 - aim * 0.35);
+  const breath = breathCycle * breathAmp;
+  const moveClamped = Math.min(1, move);
+  const strideBob = (0.5 - 0.5 * Math.cos(input.walkPhase * 2)) * 0.036 * moveClamped;
+  const strideRoll = strideSin * 0.038 * moveClamped * (1 - aim * 0.55);
+
   const upperBodyY = breath + strideBob - crouch * 0.14;
   const upperBodyPitch =
-    0.05 * Math.min(1, move) +
-    aim * 0.08 +
+    0.055 * moveClamped +
+    aim * 0.085 +
     crouch * 0.14 +
     flinch * input.flinchPitch -
-    recoil * 0.04;
-  const upperBodyYaw = -strideSin * 0.12 * Math.min(1, move) * (1 - aim * 0.65) - aim * 0.16;
-  const upperBodyRoll = flinch * input.flinchRoll;
+    recoil * 0.052;
+  const upperBodyYaw = -strideSin * 0.125 * moveClamped * (1 - aim * 0.65) - aim * 0.16;
+  const upperBodyRoll = strideRoll + flinch * input.flinchRoll;
 
-  // Head compensates upper-body lean so visor stays locked onto target horizon
-  const headPitch = -upperBodyPitch * 0.55 - flinch * 0.22;
-  const headYaw = -upperBodyYaw * 0.75;
+  // Head actively stabilizes horizon against stride roll, lean, and breathing
+  const headPitch = -upperBodyPitch * 0.58 - flinch * 0.22 - breathCycle * 0.008;
+  const headYaw = -upperBodyYaw * 0.76 + Math.sin(input.timeSec * 0.72) * 0.025 * (1 - aim);
 
-  // Weapon shifts from low-ready patrol carry (aim=0) to crisp shouldered aim (aim=1) + shot kick
-  const weaponPitch = -0.34 * (1 - aim) - recoil * 0.16 + Math.sin(input.walkPhase * 2) * 0.025 * move * (1 - aim * 0.7);
-  const weaponYaw = 0.28 * (1 - aim);
-  const weaponOffsetY = 0.11 * aim + recoil * 0.018;
-  const weaponOffsetZ = 0.06 * aim - recoil * 0.055;
+  // Weapon shifts from low-ready patrol carry (aim=0) to crisp shouldered aim (aim=1) + sharp shot kick
+  const recoilCurve = recoil * Math.sqrt(Math.max(0.0001, recoil));
+  const weaponPitch =
+    -0.34 * (1 - aim) -
+    recoilCurve * 0.18 +
+    Math.sin(input.walkPhase * 2 - 0.4) * 0.028 * move * (1 - aim * 0.72);
+  const weaponYaw = 0.28 * (1 - aim) + strideSin * 0.024 * moveClamped * (1 - aim * 0.75);
+  const weaponOffsetY =
+    0.11 * aim +
+    recoilCurve * 0.02 +
+    (0.5 - 0.5 * Math.cos(input.walkPhase * 2 - 0.35)) * 0.012 * moveClamped * (1 - aim * 0.6);
+  const weaponOffsetZ = 0.06 * aim - recoilCurve * 0.062;
 
   return {
     leftHipX,

@@ -77,8 +77,12 @@ import {
   syncCloudProfileAndLeaderboard,
 } from './services/cloudProfile';
 import { MultiplayerClient } from './services/multiplayerClient';
-import { computeRankedDelta, mergeGuestAndCloudCareer } from './game/rankedLeague';
-import { sanitizeCallsign, type LobbyStatePayload } from './game/multiplayerProtocol';
+import { mergeGuestAndCloudCareer } from './game/rankedLeague';
+import {
+  sanitizeCallsign,
+  type LobbyStatePayload,
+  type MatchSettledPayload,
+} from './game/multiplayerProtocol';
 
 const CALLSIGN_STORAGE_KEY = 'sentinels_tonyukuk_callsign_v1';
 
@@ -358,6 +362,7 @@ export default function App() {
   const [inOnlineMatch, setInOnlineMatch] = useState(false);
   const inOnlineMatchRef = useRef(false);
   const mpClientRef = useRef<MultiplayerClient | null>(null);
+  const settledMatchIdsRef = useRef<Set<string>>(new Set());
   const cloudSyncTimerRef = useRef<number | null>(null);
   const operatorIdRef = useRef<OperatorId>(operatorId);
 
@@ -524,18 +529,46 @@ export default function App() {
           engineRef.current?.syncRemotePlayers(localId, local.team, players);
         }
       },
+      onMatchSettled: (settled: MatchSettledPayload) => {
+        if (!settled.matchId || settledMatchIdsRef.current.has(settled.matchId)) return;
+        settledMatchIdsRef.current.add(settled.matchId);
+        const cur = careerProfileRef.current;
+        const nextProfile = {
+          ...cur,
+          xp: Math.max(0, Math.min(10_000_000, cur.xp + Math.max(0, settled.xpAward))),
+          rankedPoints: Math.max(0, Math.min(9999, Math.round((cur.rankedPoints ?? 1000) + settled.rpDelta))),
+          matchesPlayed: cur.matchesPlayed + 1,
+          matchesWon: cur.matchesWon + (settled.victory ? 1 : 0),
+          totalElims: cur.totalElims + Math.max(0, settled.kills),
+          totalHeadshots: cur.totalHeadshots + Math.max(0, Math.min(settled.kills, settled.headshots)),
+        };
+        careerProfileRef.current = nextProfile;
+        setCareerProfile(nextProfile);
+        setLastMatchXp({
+          totalXp: settled.xpAward,
+          elimXp: settled.kills * 65,
+          headshotXp: settled.headshots * 40,
+          victoryXp: settled.victory ? 250 : 75,
+          newBestScore: false,
+        });
+        saveCareerProfile(nextProfile);
+        scheduleCloudSync();
+      },
       onCombatFire: (shooterId) => {
         if (inOnlineMatchRef.current) {
           engineRef.current?.triggerRemotePlayerFire(shooterId);
         }
       },
       onCombatHit: (hit) => {
-        if (inOnlineMatchRef.current && hit.targetId === mpClientIdRef.current) {
+        if (!inOnlineMatchRef.current) return;
+        if (hit.targetId === mpClientIdRef.current) {
           engineRef.current?.applyMultiplayerServerHit(
             hit.remainingHp,
             hit.remainingArmor,
             hit.isHeadshot
           );
+        } else if (hit.attackerId === mpClientIdRef.current) {
+          engineRef.current?.confirmMultiplayerHit(hit.isHeadshot);
         }
       },
       onCombatElim: (ev) => {
@@ -567,7 +600,7 @@ export default function App() {
       client.dispose();
       mpClientRef.current = null;
     };
-  }, []);
+  }, [scheduleCloudSync]);
 
   // Push local player pose at 20Hz while playing inside an active public online match
   useEffect(() => {
@@ -580,8 +613,8 @@ export default function App() {
       onFire: (wId) => {
         mpClientRef.current?.sendFire(wId);
       },
-      onHitClaim: (targetId, wId, isHeadshot) => {
-        mpClientRef.current?.sendHitClaim(targetId, wId, isHeadshot);
+      onHitClaim: (targetId, wId, isHeadshot, aimDir) => {
+        mpClientRef.current?.sendHitClaim(targetId, wId, isHeadshot, aimDir);
       },
     });
 
@@ -732,16 +765,46 @@ export default function App() {
       },
       onMatchEnd: (stats) => {
         setMatchStats(stats);
-        const rpDelta = computeRankedDelta({
-          victory: stats.victory,
-          eliminations: stats.eliminations,
-          headshots: stats.headshots,
-          isOnlineMatch: inOnlineMatchRef.current,
-        });
+        if (inOnlineMatchRef.current) {
+          // Competitive online XP & Ranked Points must come strictly from a server-signed receipt
+          void mpClientRef.current
+            ?.claimOnlineMatchProgression(cloudUserRef.current?.uid)
+            .then((settled) => {
+              if (!settled || settledMatchIdsRef.current.has(settled.matchId)) return;
+              settledMatchIdsRef.current.add(settled.matchId);
+              const cur = careerProfileRef.current;
+              const nextProfile = {
+                ...cur,
+                xp: Math.max(0, Math.min(10_000_000, cur.xp + Math.max(0, settled.xpAward))),
+                rankedPoints: Math.max(
+                  0,
+                  Math.min(9999, Math.round((cur.rankedPoints ?? 1000) + settled.rpDelta))
+                ),
+                matchesPlayed: cur.matchesPlayed + 1,
+                matchesWon: cur.matchesWon + (settled.victory ? 1 : 0),
+                totalElims: cur.totalElims + Math.max(0, settled.kills),
+                totalHeadshots:
+                  cur.totalHeadshots + Math.max(0, Math.min(settled.kills, settled.headshots)),
+              };
+              careerProfileRef.current = nextProfile;
+              setCareerProfile(nextProfile);
+              setLastMatchXp({
+                totalXp: settled.xpAward,
+                elimXp: settled.kills * 65,
+                headshotXp: settled.headshots * 40,
+                victoryXp: settled.victory ? 250 : 75,
+                newBestScore: false,
+              });
+              saveCareerProfile(nextProfile);
+              scheduleCloudSync();
+            });
+          return;
+        }
+        // Offline solo bot drills grant practice XP only (never competitive Ranked Points)
         const { nextProfile, breakdown } = applyMatchToCareer(
           careerProfileRef.current,
           stats,
-          rpDelta
+          0
         );
         careerProfileRef.current = nextProfile;
         setCareerProfile(nextProfile);
@@ -997,6 +1060,9 @@ export default function App() {
       engineRef.current?.syncRemotePlayers(mpClientIdRef.current, local.team, lobby.players);
     }
     handleDeploy();
+    if (local) {
+      engineRef.current?.applyMultiplayerRespawn(local.x, local.y, local.z, local.hp, local.armor);
+    }
   }, [handleDeploy]);
 
   const handleOpenBuyMenu = useCallback(() => {

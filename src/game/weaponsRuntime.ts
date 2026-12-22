@@ -207,7 +207,12 @@ export interface WeaponsContext {
   notifyEnemiesOfSound(     soundX: number,     soundZ: number,     kind: SoundStimulusInput['kind']   ): void;
   getRemoteHostileHitMeshes?(): THREE.Object3D[];
   onMultiplayerFire?(weaponId: WeaponId): void;
-  onMultiplayerHitClaim?(targetId: string, weaponId: WeaponId, isHeadshot: boolean): void;
+  onMultiplayerHitClaim?(
+    targetId: string,
+    weaponId: WeaponId,
+    isHeadshot: boolean,
+    aimDir?: { x: number; y: number; z: number }
+  ): void;
   pushHudSnapshot(): void;
   spawnParticles(     x: number,     y: number,     z: number,     count: number,     colorHex: number,     speed?: number,     sizeScale?: number): void;
   spawnProjectile(
@@ -329,7 +334,7 @@ export function startReload(ctx: WeaponsContext): void {
     if (ctx.operatorId === 'kursad' && ctx.kursadReloadBuffTimer > 0) mult *= 0.82; // +18% kill passive
     ctx.reloadDuration = Math.max(0.6, stats.reloadTime * mult);
     ctx.reloadTimer = ctx.reloadDuration;
-    ctx.audio.playReload(ctx.reloadDuration);
+    ctx.audio.playReload(ctx.reloadDuration, wId);
     ctx.pushHudSnapshot();
   }
 
@@ -512,7 +517,11 @@ export function tryFireWeapon(ctx: WeaponsContext, isTriggerPull = true): void {
 
         if (remotePlayerId && (!blockedByWall || canWallbang)) {
           if (!shotHitRecorded) {
-            ctx.onMultiplayerHitClaim?.(remotePlayerId, wId, isHead);
+            ctx.onMultiplayerHitClaim?.(remotePlayerId, wId, isHead, {
+              x: _dir.x,
+              y: _dir.y,
+              z: _dir.z,
+            });
             shotHitRecorded = true;
           }
           ctx.spawnParticles(hit.point.x, hit.point.y, hit.point.z, isHead ? 14 : 7, isHead ? 0xf59e0b : 0x2dd4bf, 5.5);

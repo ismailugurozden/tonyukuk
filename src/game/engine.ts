@@ -931,12 +931,24 @@ export class SentinelsEngine {
   // --- Live Public Multiplayer Synchronization API ---
   private remotePlayers!: RemotePlayerDirector;
   private mpOnFire: ((weaponId: WeaponId) => void) | null = null;
-  private mpOnHitClaim: ((targetId: string, weaponId: WeaponId, isHeadshot: boolean) => void) | null = null;
+  private mpOnHitClaim:
+    | ((
+        targetId: string,
+        weaponId: WeaponId,
+        isHeadshot: boolean,
+        aimDir?: { x: number; y: number; z: number }
+      ) => void)
+    | null = null;
 
   public setMultiplayerCallbacks(
     cbs: {
       onFire?: (weaponId: WeaponId) => void;
-      onHitClaim?: (targetId: string, weaponId: WeaponId, isHeadshot: boolean) => void;
+      onHitClaim?: (
+        targetId: string,
+        weaponId: WeaponId,
+        isHeadshot: boolean,
+        aimDir?: { x: number; y: number; z: number }
+      ) => void;
     } | null
   ): void {
     this.mpOnFire = cbs?.onFire ?? null;
@@ -1042,11 +1054,19 @@ export class SentinelsEngine {
     this.mpOnFire?.(weaponId);
   }
 
-  private onMultiplayerHitClaim(targetId: string, weaponId: WeaponId, isHeadshot: boolean): void {
+  private onMultiplayerHitClaim(
+    targetId: string,
+    weaponId: WeaponId,
+    isHeadshot: boolean,
+    aimDir?: { x: number; y: number; z: number }
+  ): void {
+    this.mpOnHitClaim?.(targetId, weaponId, isHeadshot, aimDir);
+  }
+
+  public confirmMultiplayerHit(isHeadshot: boolean): void {
     this.hitmarkerTimer = 0.22;
     this.hitmarkerType = isHeadshot ? 'head' : 'body';
     this.audio.playHitmarker(isHeadshot, false);
-    this.mpOnHitClaim?.(targetId, weaponId, isHeadshot);
   }
 
   private updateRemotePlayers(dt: number): void {

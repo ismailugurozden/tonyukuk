@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PublicLobbyManager } from '../server/lobbyManager';
+import { ProgressionSignerService } from '../server/progressionSigner';
 import {
   AUTHORITATIVE_WEAPON_DAMAGE,
   CALLSIGN_PATTERN,
@@ -20,6 +21,19 @@ import {
   sanitizeCareerInvariants,
 } from './rankedLeague';
 import { applyMatchToCareer, createEmptyCareerProfile } from './careerStats';
+
+function aimYawPitch(
+  from: { x: number; y: number; z: number },
+  to: { x: number; y: number; z: number }
+): { yaw: number; pitch: number } {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const dz = to.z - from.z;
+  return {
+    yaw: Math.atan2(-dx, -dz),
+    pitch: Math.atan2(dy, Math.hypot(dx, dz)),
+  };
+}
 
 test('PublicLobbyManager quickMatch pairs players into same open lobby with balanced teams', () => {
   const manager = new PublicLobbyManager();
@@ -129,36 +143,46 @@ test('PublicLobbyManager authoritative PvP combat rejects self-hit/friendly-fire
   // Cannot deal damage before match starts
   assert.equal(manager.processHitClaim('p1', 'p2', 'bora338', true, 2000), null);
 
-  const started = manager.startMatch('p1');
+  const started = manager.startMatch('p1', 1000);
   assert.ok(started);
   assert.equal(started.status, 'in_match');
 
-  // Self-hit rejected
-  assert.equal(manager.processHitClaim('p1', 'p1', 'bora338', false, 2100), null);
-  // Friendly-fire rejected in team mode (p1 & p3 are both fedai)
-  assert.equal(manager.processHitClaim('p1', 'p3', 'bora338', false, 2100), null);
+  // Move p1 and p2 realistically along the open west flank of Caspian Rig (x=-6, 20m apart, clear LOS)
+  manager.updatePlayerPose('p1', { x: -6, y: 0, z: 10 }, 2050);
+  manager.updatePlayerPose('p2', { x: -6, y: 0, z: -10 }, 2050);
 
-  // Body hit with MPT-76X (34 base -> 40% armor = 14 absorbed, 20 HP damage)
-  const hit1 = manager.processHitClaim('p1', 'p2', 'mpt76x', false, 2200);
+  // Self-hit rejected
+  assert.equal(manager.processHitClaim('p1', 'p1', 'bora338', {}, 2100), null);
+  // Friendly-fire rejected in team mode (p1 & p3 are both fedai)
+  assert.equal(manager.processHitClaim('p1', 'p3', 'bora338', {}, 2100), null);
+
+  // Aim at p2's torso (y = 1.0) -> Body hit with MPT-76X (34 base -> 40% armor = 14 absorbed, 20 HP damage)
+  const torsoAim = aimYawPitch({ x: -6, y: 1.62, z: 10 }, { x: -6, y: 1.0, z: -10 });
+  manager.updatePlayerPose('p1', { x: -6, y: 0, z: 10, yaw: torsoAim.yaw, pitch: torsoAim.pitch }, 2150);
+  const hit1 = manager.processHitClaim('p1', 'p2', 'mpt76x', {}, 2200);
   assert.ok(hit1);
+  assert.equal(hit1.isHeadshot, false);
   assert.equal(hit1.damage, AUTHORITATIVE_WEAPON_DAMAGE.mpt76x.base);
   assert.equal(hit1.remainingArmor, 36);
   assert.equal(hit1.remainingHp, 80);
   assert.equal(hit1.eliminated, false);
 
   // Anti-cheat hit-claim flood guard: immediate forged claim 10ms later must be rejected
-  assert.equal(manager.processHitClaim('p1', 'p2', 'mpt76x', true, 2210), null);
+  assert.equal(manager.processHitClaim('p1', 'p2', 'mpt76x', {}, 2210), null);
 
-  // Headshot with Bora-338 (92 * 2.2 = 202 damage -> eliminates target)
-  const elim = manager.processHitClaim('p1', 'p2', 'bora338', true, 3000);
+  // Aim at p2's head (y = 1.56) -> Server-verified headshot with Bora-338 (92 * 2.2 = 202 damage -> eliminates target)
+  const headAim = aimYawPitch({ x: -6, y: 1.62, z: 10 }, { x: -6, y: 1.56, z: -10 });
+  manager.updatePlayerPose('p1', { x: -6, y: 0, z: 10, yaw: headAim.yaw, pitch: headAim.pitch }, 2900);
+  const elim = manager.processHitClaim('p1', 'p2', 'bora338', {}, 3000);
   assert.ok(elim);
+  assert.equal(elim.isHeadshot, true);
   assert.equal(elim.eliminated, true);
   assert.equal(elim.remainingHp, 0);
   assert.equal(elim.fedaiScore, 1);
   assert.equal(elim.hostileScore, 0);
 
   // Dead target cannot be hit again until respawn
-  assert.equal(manager.processHitClaim('p1', 'p2', 'mpt76x', false, 3500), null);
+  assert.equal(manager.processHitClaim('p1', 'p2', 'mpt76x', {}, 3500), null);
 
   // Before 3500ms respawn window -> no respawn yet
   assert.equal(manager.tickRespawns(6400).length, 0);
@@ -175,6 +199,8 @@ test('PublicLobbyManager authoritative PvP combat rejects self-hit/friendly-fire
   const p2After = snap.players.find((p) => p.id === 'p2');
   assert.equal(p2After?.alive, true);
   assert.equal(p2After?.deaths, 1);
+  const p1After = snap.players.find((p) => p.id === 'p1');
+  assert.equal(p1After?.headshots, 1);
 });
 
 test('PublicLobbyManager enforces fire cooldown, chat rate-limit, host transfer, and empty lobby cleanup', () => {
@@ -391,15 +417,17 @@ test('PublicLobbyManager resets lag-comp poseHistory on respawn and avoids orpha
   });
   manager.startMatch('p1', 1000);
 
-  // Move p2 far away from spawn before being eliminated
-  manager.updatePlayerPose('p2', { x: 45, y: 0, z: 45 }, 1100);
-  const elim = manager.processHitClaim('p1', 'p2', 'bora338', true, 1200);
+  // Move p2 realistically away from spawn along open west lane before being eliminated
+  manager.updatePlayerPose('p2', { x: -6, y: 0, z: -12 }, 2000);
+  const headAim = aimYawPitch({ x: -5.2, y: 1.62, z: 26 }, { x: -6, y: 1.56, z: -12 });
+  manager.updatePlayerPose('p1', { x: -5.2, y: 0, z: 26, yaw: headAim.yaw, pitch: headAim.pitch }, 2050);
+  const elim = manager.processHitClaim('p1', 'p2', 'bora338', {}, 2200);
   assert.equal(elim?.eliminated, true);
 
-  // Respawn at 4700ms -> rewound pose must be the new spawn, not stale pre-death (45, 45)
-  const respawns = manager.tickRespawns(4700);
+  // Respawn at 5700ms -> rewound pose must be the new spawn, not stale pre-death (-6, -12)
+  const respawns = manager.tickRespawns(5700);
   assert.equal(respawns.length, 1);
-  const rewound = manager.getRewoundPlayerPosition('p2', 150, 4750);
+  const rewound = manager.getRewoundPlayerPosition('p2', 150, 5750);
   assert.ok(rewound);
   assert.equal(rewound.x, respawns[0].x);
   assert.equal(rewound.z, respawns[0].z);
@@ -407,7 +435,7 @@ test('PublicLobbyManager resets lag-comp poseHistory on respawn and avoids orpha
   // If a reconnecting client already joined another lobby before calling resumeHeldSession,
   // resuming must cleanly evict them from the temporary lobby instead of leaving an orphan.
   const token = 'a'.repeat(32);
-  assert.equal(manager.holdClientForResume('p1', token, 5000), true);
+  assert.equal(manager.holdClientForResume('p1', token, 6000), true);
   const otherLobby = manager.quickMatch('p1_new', {
     mode: 'otuken_5v5',
     callsign: 'TempUser',
@@ -416,7 +444,69 @@ test('PublicLobbyManager resets lag-comp poseHistory on respawn and avoids orpha
     skinId: 'otuken_steel',
     rankedPoints: 1000,
   });
-  const resumed = manager.resumeHeldSession(token, 'p1_new', 5100);
+  const resumed = manager.resumeHeldSession(token, 'p1_new', 6100);
   assert.equal(resumed.ok, true);
   assert.equal(manager.getLobbySnapshot(otherLobby.lobbyId), null, 'temporary lobby must be cleaned up on resume');
+});
+
+test('PublicLobbyManager settles completed match into HMAC-signed authoritative XP and Ranked Points receipts', () => {
+  const manager = new PublicLobbyManager();
+  const signer = new ProgressionSignerService('unit-test-hmac-secret-32-bytes!!');
+  const lobby = manager.quickMatch('winner', {
+    mode: 'otuken_5v5', // target score = 4
+    callsign: 'Winner',
+    operatorId: 'borte',
+    weaponId: 'bora338',
+    skinId: 'kultigin_gold',
+    rankedPoints: 1400,
+  });
+  manager.quickMatch('loser', {
+    mode: 'otuken_5v5',
+    callsign: 'Loser',
+    operatorId: 'kursad',
+    weaponId: 'ak38',
+    skinId: 'otuken_steel',
+    rankedPoints: 1400,
+  });
+  manager.startMatch('winner', 10_000);
+
+  let now = 11_000;
+  let finalHit = null;
+  for (let round = 0; round < 4; round++) {
+    const snap = manager.getLobbySnapshot(lobby.lobbyId)!;
+    const w = snap.players.find((p) => p.id === 'winner')!;
+    const l = snap.players.find((p) => p.id === 'loser')!;
+    const aim = aimYawPitch({ x: w.x, y: w.y + 1.62, z: w.z }, { x: l.x, y: l.y + 1.56, z: l.z });
+    manager.updatePlayerPose('winner', { x: w.x, y: w.y, z: w.z, yaw: aim.yaw, pitch: aim.pitch }, now);
+    finalHit = manager.processHitClaim('winner', 'loser', 'bora338', {}, now + 100);
+    assert.ok(finalHit && finalHit.eliminated);
+    if (round < 3) {
+      assert.equal(finalHit.matchCompleted, false);
+      now += 4000;
+      manager.tickRespawns(now);
+    }
+  }
+
+  assert.equal(finalHit?.matchCompleted, true);
+  const stats = manager.getAuthoritativeLobbyMatchStats(lobby.lobbyId);
+  assert.equal(stats.length, 2);
+
+  const winnerStats = stats.find((s) => s.playerId === 'winner')!;
+  const loserStats = stats.find((s) => s.playerId === 'loser')!;
+  assert.equal(winnerStats.victory, true);
+  assert.equal(winnerStats.kills, 4);
+  assert.equal(winnerStats.headshots, 4);
+  assert.equal(loserStats.victory, false);
+  assert.equal(loserStats.deaths, 4);
+
+  const winnerReceipt = signer.issueOnlineMatchReceipt(winnerStats, now + 500);
+  const loserReceipt = signer.issueOnlineMatchReceipt(loserStats, now + 500);
+  assert.equal(winnerReceipt.ok, true);
+  assert.equal(loserReceipt.ok, true);
+  if (winnerReceipt.ok && loserReceipt.ok) {
+    assert.ok(winnerReceipt.receipt.payload.rpDelta > 0);
+    assert.ok(loserReceipt.receipt.payload.rpDelta < 0);
+    assert.equal(signer.verifyReceiptToken(winnerReceipt.receipt.token, now + 600).valid, true);
+    assert.equal(signer.verifyReceiptToken(loserReceipt.receipt.token, now + 600).valid, true);
+  }
 });

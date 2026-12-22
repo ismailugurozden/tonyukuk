@@ -406,10 +406,25 @@ export function buildOperatorModel(
     kneepad.position.set(0, -0.01, 0.064);
     shin.add(kneepad);
 
-    // Grounded anatomical lace-up combat boot
+    // Grounded anatomical lace-up combat boot + rugged rubber sole rim & ankle collar fold
     const boot = new THREE.Mesh(bootGeo, bootMat);
     boot.castShadow = true;
     shin.add(boot);
+
+    const soleRim = new THREE.Mesh(
+      createBeveledBox(0.098, 0.022, 0.258, 0.006),
+      mats.gunPolymer
+    );
+    soleRim.position.set(0, -0.398, 0.044);
+    shin.add(soleRim);
+
+    const ankleCollar = new THREE.Mesh(
+      new THREE.TorusGeometry(0.052, 0.009, 6, 14),
+      mats.gloveLeather
+    );
+    ankleCollar.rotation.x = Math.PI / 2;
+    ankleCollar.position.set(0, -0.295, 0.004);
+    shin.add(ankleCollar);
 
     return { hip, shin };
   };
@@ -488,7 +503,19 @@ export function buildOperatorModel(
     upperBodyPivot.add(strap);
   }
 
-  // 3 Slim MOLLE Rifle Mag Pouches + Compact Chest Radio + Stitched Neo-Göktürk Emblem
+  // Plate carrier cummerbund side-rib straps hugging torso flanks
+  for (const side of [-1, 1]) {
+    for (let r = 0; r < 2; r++) {
+      const cummerbund = new THREE.Mesh(
+        createBeveledBox(0.022, 0.042, isHeavy ? 0.27 : 0.24, 0.006),
+        vestMat
+      );
+      cummerbund.position.set(side * (isHeavy ? 0.172 : 0.156), 0.17 + r * 0.068, -0.004);
+      upperBodyPivot.add(cummerbund);
+    }
+  }
+
+  // 3 Slim MOLLE Rifle Mag Pouches + Retention Bungees + Compact Chest Radio + PTT Lead
   const chestZ = isHeavy ? 0.175 : 0.16;
   for (let i = -1; i <= 1; i++) {
     const pouch = new THREE.Mesh(
@@ -498,11 +525,27 @@ export function buildOperatorModel(
     pouch.position.set(i * 0.082, 0.24, chestZ);
     pouch.userData = { entityId, hitPart: 'body' };
     upperBodyPivot.add(pouch);
+
+    const bungee = new THREE.Mesh(
+      new THREE.TorusGeometry(0.02, 0.0038, 5, 10, Math.PI),
+      mats.gunPolymer
+    );
+    bungee.position.set(i * 0.082, 0.305, chestZ + 0.012);
+    upperBodyPivot.add(bungee);
   }
 
   const chestRadio = new THREE.Mesh(createBeveledBox(0.052, 0.092, 0.036, 0.006), mats.obsidianMetal);
   chestRadio.position.set(-0.118, 0.42, chestZ - 0.004);
   upperBodyPivot.add(chestRadio);
+
+  const pttCord = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.0045, 0.0045, 0.15, 6),
+    mats.gunPolymer
+  );
+  pttCord.position.set(-0.122, 0.525, chestZ - 0.062);
+  pttCord.rotation.x = -0.68;
+  pttCord.rotation.z = -0.08;
+  upperBodyPivot.add(pttCord);
 
   const chestPatch = new THREE.Mesh(
     createBeveledBox(0.084, 0.042, 0.012, 0.003),
@@ -644,6 +687,21 @@ export function buildOperatorModel(
       cup.position.set(side * 0.104, 0.154, -0.006);
       headPivot.add(cup);
     }
+
+    // Rear NVG counterweight battery pouch + top IR identification strobe pad
+    const counterweight = new THREE.Mesh(
+      createBeveledBox(0.092, 0.048, 0.034, 0.008),
+      vestMat
+    );
+    counterweight.position.set(0, 0.194, -0.128);
+    headPivot.add(counterweight);
+
+    const irStrobe = new THREE.Mesh(
+      createBeveledBox(0.036, 0.014, 0.052, 0.003),
+      mats.gunPolymer
+    );
+    irStrobe.position.set(0, 0.295, -0.02);
+    headPivot.add(irStrobe);
   }
 
   // Subtle helmet-side tactical IFF strobe badge (keeps visorMat live for hit-flash & thermal UAV without robot eyes)
@@ -862,6 +920,27 @@ export function buildOperatorModel(
     );
     cautionStrip.position.set(0, -0.28, 0.006);
     heavyShieldMesh.add(cautionStrip);
+
+    // Structural reinforcement ribs + corner steel bolts framing ballistic viewport
+    for (const ry of [0.12, -0.1]) {
+      const rib = new THREE.Mesh(
+        createBeveledBox(0.5, 0.026, 0.052, 0.004),
+        mats.obsidianMetal
+      );
+      rib.position.set(0, ry, 0.005);
+      heavyShieldMesh.add(rib);
+    }
+    for (const bx of [-0.21, 0.21]) {
+      for (const by of [0.34, 0.15, -0.21, -0.38]) {
+        const bolt = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.009, 0.009, 0.058, 6),
+          mats.brushedBronze
+        );
+        bolt.rotation.x = Math.PI / 2;
+        bolt.position.set(bx, by, 0.008);
+        heavyShieldMesh.add(bolt);
+      }
+    }
 
     weaponPivot.add(heavyShieldMesh);
   }
@@ -1453,6 +1532,55 @@ export function buildWeaponViewmodel(
       pin.position.set(0, -0.022, pinZ);
       root.add(pin);
     }
+
+    // Flared tactical magwell collar framing reload magazine entry
+    const magwellCollar = new THREE.Mesh(
+      createBeveledBox(0.042, 0.014, 0.072, 0.003),
+      mats.obsidianMetal
+    );
+    magwellCollar.position.set(0, -0.048, -0.128);
+    root.add(magwellCollar);
+
+    // Ambidextrous bolt catch paddle & mag release button
+    const boltCatch = new THREE.Mesh(
+      createBeveledBox(0.006, 0.02, 0.012, 0.0015),
+      skinBarrelMat
+    );
+    boltCatch.position.set(-0.022, -0.014, -0.076);
+    root.add(boltCatch);
+
+    // Machined receiver castle nut ring anchoring buffer tube
+    const castleNut = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0195, 0.0195, 0.014, 12),
+      skinTrimMat
+    );
+    castleNut.rotation.x = Math.PI / 2;
+    castleNut.position.set(0, 0.01, bodyLen * 0.235);
+    root.add(castleNut);
+  } else {
+    // Pistol slide front/rear grip serrations + accessory under-rail + tritium 3-dot rear sights
+    for (const sz of [-0.01, -0.02, -0.03, -0.115, -0.125]) {
+      const serration = new THREE.Mesh(
+        new THREE.BoxGeometry(0.049, 0.022, 0.0032),
+        mats.obsidianMetal
+      );
+      serration.position.set(0, 0.016, sz);
+      root.add(serration);
+    }
+    const pistolRail = new THREE.Mesh(
+      createBeveledBox(0.024, 0.012, 0.068, 0.002),
+      mats.obsidianMetal
+    );
+    pistolRail.position.set(0, -0.018, -0.115);
+    root.add(pistolRail);
+    for (const rx of [-0.009, 0.009]) {
+      const rearDot = new THREE.Mesh(
+        new THREE.SphereGeometry(0.0022, 8, 8),
+        skinEmissiveMat
+      );
+      rearDot.position.set(rx, 0.048, 0.022);
+      root.add(rearDot);
+    }
   }
 
   // Brass Bolt Carrier & Recessed Ejection Port (animated blowback + mechanical reload rack)
@@ -1649,6 +1777,94 @@ export function buildWeaponViewmodel(
     tube.rotation.x = Math.PI / 2;
     tube.position.set(0, -0.012, barrelZ + 0.015);
     root.add(tube);
+
+    // Ribbed polymer tactical pump forend wrapped snugly around magazine tube
+    const pumpCore = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0185, 0.0185, 0.135, 14),
+      mats.gunPolymer
+    );
+    pumpCore.rotation.x = Math.PI / 2;
+    pumpCore.position.set(0, -0.014, -bodyLen * 0.72 - 0.145);
+    root.add(pumpCore);
+    for (let r = 0; r < 5; r++) {
+      const rib = new THREE.Mesh(
+        new THREE.TorusGeometry(0.0195, 0.0022, 6, 14),
+        skinTrimMat
+      );
+      rib.position.set(0, -0.014, -bodyLen * 0.72 - 0.095 - r * 0.025);
+      root.add(rib);
+    }
+  }
+
+  // Class-specific silhouette landmarks:
+  // - Bora-338: heavy fluted barrel rings, oversized bolt knob & folded tactical bipod
+  // - AK-38: iconic slanted front sight tower & lower cleaning rod
+  // - Kırgız-9: CQB barrel shroud collar & front angled handstop
+  if (isSniper) {
+    for (let f = 0; f < 4; f++) {
+      const fluteRing = new THREE.Mesh(
+        new THREE.TorusGeometry(0.0125, 0.0018, 6, 14),
+        skinTrimMat
+      );
+      fluteRing.position.set(0, 0.012, -bodyLen * 0.76 - 0.08 - f * 0.085);
+      root.add(fluteRing);
+    }
+    const boltStem = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0036, 0.0036, 0.042, 8),
+      skinTrimMat
+    );
+    boltStem.rotation.z = -0.95;
+    boltStem.position.set(0.036, 0.004, -0.01);
+    root.add(boltStem);
+    const boltKnob = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.0072, 0.014, 5, 10),
+      mats.obsidianMetal
+    );
+    boltKnob.rotation.z = -0.5;
+    boltKnob.position.set(0.052, -0.009, -0.004);
+    root.add(boltKnob);
+
+    // Folded front bipod tucked cleanly beneath handguard
+    const bipodMount = new THREE.Mesh(
+      createBeveledBox(0.026, 0.016, 0.036, 0.003),
+      mats.obsidianMetal
+    );
+    bipodMount.position.set(0, -0.022, -bodyLen * 0.74 - barrelLen * 0.74);
+    root.add(bipodMount);
+    for (const bs of [-1, 1]) {
+      const leg = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.0048, 0.0042, 0.17, 8),
+        mats.obsidianMetal
+      );
+      leg.rotation.x = Math.PI / 2 - 0.08;
+      leg.rotation.z = bs * 0.08;
+      leg.position.set(bs * 0.024, -0.024, -bodyLen * 0.74 - barrelLen * 0.74 + 0.085);
+      root.add(leg);
+    }
+  } else if (weaponId === 'ak38') {
+    const cleaningRod = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0028, 0.0028, barrelLen * 0.92, 8),
+      skinBarrelMat
+    );
+    cleaningRod.rotation.x = Math.PI / 2;
+    cleaningRod.position.set(0, -0.009, barrelZ);
+    root.add(cleaningRod);
+
+    const sightTower = new THREE.Mesh(
+      createBeveledBox(0.016, 0.036, 0.024, 0.002),
+      mats.obsidianMetal
+    );
+    sightTower.position.set(0, 0.032, barrelZ - barrelLen * 0.34);
+    sightTower.rotation.x = 0.24;
+    root.add(sightTower);
+  } else if (isSmg) {
+    const handstop = new THREE.Mesh(
+      createBeveledBox(0.018, 0.028, 0.022, 0.003),
+      skinTrimMat
+    );
+    handstop.position.set(0, -0.024, -bodyLen * 0.74 - barrelLen * 0.72);
+    handstop.rotation.x = -0.35;
+    root.add(handstop);
   }
 
   // 5. Ergonomic Curved Pistol Grip
@@ -1800,6 +2016,23 @@ export function buildWeaponViewmodel(
         loadout.stock === 'stk_heavy' ? skinBodyMat : furnitureMat
       )
     );
+
+    // Molded ribbed rubber recoil buttpad + rear QD sling swivel loop
+    const buttpad = new THREE.Mesh(
+      createBeveledBox(0.036, 0.106, 0.018, 0.004),
+      mats.gunPolymer
+    );
+    buttpad.position.set(0, -0.026, s1 + 0.012);
+    buttpad.rotation.x = -0.11;
+    root.add(buttpad);
+
+    const qdRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.008, 0.0022, 6, 12),
+      skinTrimMat
+    );
+    qdRing.rotation.y = Math.PI / 2;
+    qdRing.position.set(-0.022, -0.004, s0 + stockLen * 0.34);
+    root.add(qdRing);
   }
 
   // 8. Sculpted Optics: Curved-Arch EOTech EXPS3 Reflex Sight OR Lathe Variable-Zoom Scope
@@ -1962,6 +2195,15 @@ export function buildWeaponViewmodel(
     const comp = new THREE.Mesh(createBeveledBox(0.024, 0.022, 0.064, 0.004), skinTrimMat);
     comp.position.set(0, 0.012, muzzleTipZ - 0.032);
     root.add(comp);
+    // Recessed dark lateral baffle ports so brake reads as truly ported
+    for (const pz of [-0.018, -0.044]) {
+      const port = new THREE.Mesh(
+        new THREE.BoxGeometry(0.027, 0.011, 0.012),
+        mats.obsidianMetal
+      );
+      port.position.set(0, 0.012, muzzleTipZ + pz);
+      root.add(port);
+    }
     flashZ = muzzleTipZ - 0.086;
   } else {
     const fhPts = [
@@ -1974,6 +2216,13 @@ export function buildWeaponViewmodel(
     flashHider.rotation.x = Math.PI / 2;
     flashHider.position.set(0, 0.012, muzzleTipZ - 0.022);
     root.add(flashHider);
+
+    const crownCollar = new THREE.Mesh(
+      new THREE.TorusGeometry(0.0142, 0.0018, 6, 14),
+      skinTrimMat
+    );
+    crownCollar.position.set(0, 0.012, muzzleTipZ - 0.008);
+    root.add(crownCollar);
   }
 
   // 10. Underbarrel Slot (PEQ-15 Laser Box or Angled/Vertical Foregrip)

@@ -19,6 +19,7 @@ export interface RemotePlayerState {
   hp: number;
   armor: number;
   kills: number;
+  headshots?: number;
   deaths: number;
   x: number;
   y: number;
@@ -43,6 +44,8 @@ export interface LobbyChatEntry {
 export interface PublicLobbySummary {
   lobbyId: string;
   mode: GameModeId;
+  region?: string;
+  avgRankedPoints?: number;
   playerCount: number;
   maxPlayers: number;
   status: LobbyStatus;
@@ -76,12 +79,28 @@ export interface ClientPoseDelta {
 
 export interface QuickMatchRequest {
   mode: GameModeId;
+  region?: string;
   callsign: string;
   platform?: ClientPlatform;
   operatorId: OperatorId;
   weaponId: WeaponId;
   skinId: WeaponSkinId;
   rankedPoints: number;
+}
+
+export interface MatchSettledPayload {
+  matchId: string;
+  lobbyId: string;
+  mode: GameModeId;
+  victory: boolean;
+  kills: number;
+  headshots: number;
+  deaths: number;
+  xpAward: number;
+  rpDelta: number;
+  receiptToken: string;
+  issuedAtMs: number;
+  expiresAtMs: number;
 }
 
 export type ClientToServerMessage =
@@ -94,7 +113,16 @@ export type ClientToServerMessage =
   | { type: 'lobby:chat'; payload: { text: string } }
   | { type: 'player:pose'; payload: ClientPoseDelta }
   | { type: 'player:fire'; payload: { weaponId: WeaponId } }
-  | { type: 'player:hit'; payload: { targetId: string; weaponId: WeaponId; isHeadshot: boolean; clientRttMs?: number } }
+  | {
+      type: 'player:hit';
+      payload: {
+        targetId: string;
+        weaponId: WeaponId;
+        isHeadshot?: boolean;
+        aimDir?: { x: number; y: number; z: number };
+        clientRttMs?: number;
+      };
+    }
   | { type: 'ping'; payload: { clientTimeMs: number } };
 
 export type ServerToClientMessage =
@@ -103,8 +131,9 @@ export type ServerToClientMessage =
   | { type: 'lobby:state'; payload: LobbyStatePayload }
   | { type: 'lobby:left' }
   | { type: 'match:snapshot'; payload: { lobbyId: string; players: RemotePlayerState[]; fedaiScore: number; hostileScore: number; serverTimeMs?: number; seq?: number } }
+  | { type: 'match:settled'; payload: MatchSettledPayload }
   | { type: 'combat:fire'; payload: { shooterId: string; weaponId: WeaponId; fireSeq: number } }
-  | { type: 'combat:hit'; payload: { attackerId: string; targetId: string; damage: number; remainingHp: number; remainingArmor: number; isHeadshot: boolean } }
+  | { type: 'combat:hit'; payload: { attackerId: string; targetId: string; damage: number; remainingHp: number; remainingArmor: number; isHeadshot: boolean; wallbanged?: boolean } }
   | { type: 'combat:elim'; payload: { attackerId: string; attackerCallsign: string; targetId: string; targetCallsign: string; weaponId: WeaponId; isHeadshot: boolean; fedaiScore: number; hostileScore: number } }
   | { type: 'combat:respawn'; payload: { playerId: string; x: number; y: number; z: number; hp: number; armor: number } }
   | { type: 'lobby:chat'; payload: LobbyChatEntry }

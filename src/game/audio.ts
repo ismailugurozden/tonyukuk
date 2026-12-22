@@ -1,20 +1,33 @@
 import type { MapId, SurfaceMaterial, WallbangMaterial, WeaponId } from './types';
 import { listenerForward } from './spatialAudioMath';
 
+import {
+  generateSoftClipCurve,
+  getFootstepAcousticProfile,
+  getReloadFoleyEvents,
+  getShellBounceSchedule,
+  getWeaponAcousticProfile,
+} from './audioSignatures';
+
 /**
- * 100% Procedural Web Audio API tactical sound engine.
- * Supports 6 ground surfaces, suppressed/unsuppressed gunfire, true HRTF 3D panning
- * with elevation, biome ambience with sidechain ducking (-8 dB on heavy combat),
- * surface impacts, damage/armor-shatter cues, empty-mag clicks, and UI feedback.
+ * 100% Procedural Web Audio API tactical foley & acoustic engine.
+ * Combines white/pink/brown noise buffers, analog-style soft-clipping, master
+ * dynamics compression, biome convolver reverb, true HRTF 3D panning with elevation,
+ * sidechain ducking (-8 dB on heavy combat), and weapon-class multi-layer synthesis.
  */
 export class TacticalAudio {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private masterClipper: WaveShaperNode | null = null;
+  private masterCompressor: DynamicsCompressorNode | null = null;
   private suppressionFilter: BiquadFilterNode | null = null;
   private ambientGain: GainNode | null = null;
   private reverbNode: ConvolverNode | null = null;
   private reverbReturnGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
+  private pinkNoiseBuffer: AudioBuffer | null = null;
+  private brownNoiseBuffer: AudioBuffer | null = null;
+  private shotClipCache = new Map<string, WaveShaperNode['curve']>();
   private muted = false;
 
   // Listener pose cache (world space). Sources are positioned relative to this point so
@@ -57,12 +70,30 @@ export class TacticalAudio {
       if (!AudioCtx) return;
       this.ctx = new AudioCtx();
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.muted ? 0 : 0.45;
+      this.masterGain.gain.value = this.muted ? 0 : 0.48;
+
+      // Analog-style soft-clipper & glue compressor prevent harsh digital clipping during firefights
+      this.masterClipper = this.ctx.createWaveShaper();
+      this.masterClipper.curve = generateSoftClipCurve(1.25, 1024) as Float32Array<ArrayBuffer>;
+      this.masterClipper.oversample = '2x';
+
+      this.masterCompressor = this.ctx.createDynamicsCompressor();
+      this.masterCompressor.threshold.value = -14;
+      this.masterCompressor.knee.value = 18;
+      this.masterCompressor.ratio.value = 4.2;
+      this.masterCompressor.attack.value = 0.004;
+      this.masterCompressor.release.value = 0.14;
+
       this.suppressionFilter = this.ctx.createBiquadFilter();
       this.suppressionFilter.type = 'lowpass';
       this.suppressionFilter.frequency.value = 20000;
       this.suppressionFilter.Q.value = 0.7;
-      this.masterGain.connect(this.suppressionFilter).connect(this.ctx.destination);
+
+      this.masterGain
+        .connect(this.masterClipper)
+        .connect(this.masterCompressor)
+        .connect(this.suppressionFilter)
+        .connect(this.ctx.destination);
 
       this.ambientGain = this.ctx.createGain();
       this.ambientGain.gain.value = 0.0001;
@@ -74,15 +105,39 @@ export class TacticalAudio {
       this.reverbReturnGain.gain.value = 0.34;
       this.reverbNode.connect(this.reverbReturnGain).connect(this.masterGain);
 
-      // Shared 2-second white noise buffer for percussion, gunshots, footsteps, and looping wind/surf
+      // Shared 2-second White, Pink (1/f), and Brown (1/f²) noise buffers for organic foley layers
       const sampleRate = this.ctx.sampleRate;
       const len = sampleRate * 2;
-      const buffer = this.ctx.createBuffer(1, len, sampleRate);
-      const data = buffer.getChannelData(0);
+      const whiteBuf = this.ctx.createBuffer(1, len, sampleRate);
+      const pinkBuf = this.ctx.createBuffer(1, len, sampleRate);
+      const brownBuf = this.ctx.createBuffer(1, len, sampleRate);
+      const white = whiteBuf.getChannelData(0);
+      const pink = pinkBuf.getChannelData(0);
+      const brown = brownBuf.getChannelData(0);
+
+      let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+      let lastBrown = 0;
       for (let i = 0; i < len; i++) {
-        data[i] = Math.random() * 2 - 1;
+        const w = Math.random() * 2 - 1;
+        white[i] = w;
+
+        // Paul Kellet pink noise filter for warm organic gunfire body, cloth, wood, and wind
+        b0 = 0.99886 * b0 + w * 0.0555179;
+        b1 = 0.99332 * b1 + w * 0.0750759;
+        b2 = 0.969 * b2 + w * 0.153852;
+        b3 = 0.8665 * b3 + w * 0.3104856;
+        b4 = 0.55 * b4 + w * 0.5329522;
+        b5 = -0.7616 * b5 - w * 0.016898;
+        pink[i] = Math.max(-1, Math.min(1, (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.11));
+        b6 = w * 0.115926;
+
+        // Leaky brown noise integrator for sub-bass explosions, air pressure, and heavy rumble
+        lastBrown = (lastBrown + 0.02 * w) / 1.02;
+        brown[i] = Math.max(-1, Math.min(1, lastBrown * 3.4));
       }
-      this.noiseBuffer = buffer;
+      this.noiseBuffer = whiteBuf;
+      this.pinkNoiseBuffer = pinkBuf;
+      this.brownNoiseBuffer = brownBuf;
       this.rebuildBiomeReverb(this.currentBiome ?? 'silk_citadel');
 
       if (this.currentBiome) {
@@ -155,6 +210,82 @@ export class TacticalAudio {
     const wet = this.ctx.createGain();
     wet.gain.value = sendLevel;
     sourceNode.connect(wet).connect(this.reverbNode);
+  }
+
+  private getShotDriveCurve(drive: number): WaveShaperNode['curve'] {
+    const key = drive.toFixed(2);
+    let curve = this.shotClipCache.get(key);
+    if (!curve) {
+      curve = generateSoftClipCurve(drive, 512) as Float32Array<ArrayBuffer>;
+      this.shotClipCache.set(key, curve);
+    }
+    return curve;
+  }
+
+  /** Plays a short filtered noise burst with random start offset so repeated foley never sounds identical. */
+  private triggerNoiseBurst(
+    buffer: AudioBuffer,
+    startTime: number,
+    dur: number,
+    filterType: BiquadFilterType,
+    freqStart: number,
+    freqEnd: number,
+    q: number,
+    peakGain: number,
+    dest: AudioNode,
+    attackSec = 0.002
+  ): GainNode | null {
+    if (!this.ctx || dur <= 0.004 || peakGain <= 0.0005) return null;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
+    const maxOffset = Math.max(0, buffer.duration - dur - 0.05);
+    const offset = maxOffset > 0 ? Math.random() * maxOffset : 0;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = filterType;
+    filter.Q.value = q;
+    filter.frequency.setValueAtTime(Math.max(40, freqStart), startTime);
+    if (freqEnd !== freqStart) {
+      filter.frequency.exponentialRampToValueAtTime(Math.max(40, freqEnd), startTime + dur);
+    }
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.0005, startTime);
+    gain.gain.linearRampToValueAtTime(peakGain, startTime + Math.min(attackSec, dur * 0.4));
+    gain.gain.exponentialRampToValueAtTime(0.0005, startTime + dur);
+
+    src.connect(filter).connect(gain).connect(dest);
+    src.start(startTime, offset, dur + 0.02);
+    return gain;
+  }
+
+  /** Plays a short damped metallic modal ring (two close partials) for realistic steel/brass transients. */
+  private triggerModalPing(
+    startTime: number,
+    freq1: number,
+    freq2: number,
+    dur: number,
+    peakGain: number,
+    dest: AudioNode
+  ): void {
+    if (!this.ctx || dur <= 0.004 || peakGain <= 0.0005) return;
+    const pairs: Array<[number, number]> = [
+      [freq1, peakGain],
+      [freq2, peakGain * 0.42],
+    ];
+    for (const [f, amp] of pairs) {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(Math.max(60, f), startTime);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(50, f * 0.92), startTime + dur);
+      g.gain.setValueAtTime(0.0005, startTime);
+      g.gain.linearRampToValueAtTime(amp, startTime + 0.0015);
+      g.gain.exponentialRampToValueAtTime(0.0005, startTime + dur);
+      osc.connect(g).connect(dest);
+      osc.start(startTime);
+      osc.stop(startTime + dur + 0.01);
+    }
   }
 
   /**
@@ -279,7 +410,7 @@ export class TacticalAudio {
   public setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.45, this.ctx.currentTime, 0.02);
+      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.48, this.ctx.currentTime, 0.02);
     }
   }
 
@@ -414,7 +545,11 @@ export class TacticalAudio {
     this.stopAmbientNodes();
 
     const noiseSrc = this.ctx.createBufferSource();
-    noiseSrc.buffer = this.noiseBuffer;
+    // Use warm pink/brown noise for organic wind, surf, and subterranean rumble beds
+    noiseSrc.buffer =
+      mapId === 'altai_vault'
+        ? (this.brownNoiseBuffer ?? this.noiseBuffer)
+        : (this.pinkNoiseBuffer ?? this.noiseBuffer);
     noiseSrc.loop = true;
 
     const filter = this.ctx.createBiquadFilter();
@@ -514,72 +649,127 @@ export class TacticalAudio {
   public playGunshot(weaponId: WeaponId, suppressed: boolean): void {
     if (this.muted || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
-    const pitchVar = 0.92 + Math.random() * 0.16;
+    const pitchVar = 0.94 + Math.random() * 0.12;
+    const profile = getWeaponAcousticProfile(weaponId, suppressed);
+    const pink = this.pinkNoiseBuffer ?? this.noiseBuffer;
+    const brown = this.brownNoiseBuffer ?? pink;
 
     if (weaponId === 'kama') {
-      // Blade slash whoosh
-      const src = this.ctx.createBufferSource();
-      src.buffer = this.noiseBuffer;
-      const filter = this.ctx.createBiquadFilter();
-      filter.type = 'bandpass';
-      filter.frequency.setValueAtTime(1600 * pitchVar, now);
-      filter.frequency.exponentialRampToValueAtTime(420, now + 0.13);
-      const gain = this.ctx.createGain();
-      gain.gain.setValueAtTime(0.28, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-      src.connect(filter).connect(gain).connect(this.masterGain);
-      src.start(now);
-      src.stop(now + 0.15);
+      // Crisp steel draw harmonic + air-slice blade whoosh
+      this.triggerNoiseBurst(pink, now, 0.14, 'bandpass', 1850 * pitchVar, 460, 1.5, 0.28, this.masterGain, 0.014);
+      this.triggerModalPing(now + 0.01, 2920 * pitchVar, 4640 * pitchVar, 0.09, 0.055, this.masterGain);
       return;
     }
 
     this.triggerSidechainDuck();
 
-    // 1. Transient punch oscillator
-    const osc = this.ctx.createOscillator();
-    const oscGain = this.ctx.createGain();
-    osc.type = suppressed ? 'triangle' : 'sawtooth';
-    const baseFreq =
-      weaponId === 'bora338'
-        ? 110
-        : weaponId === 'turan12'
-        ? 95
-        : weaponId === 'kirgiz9'
-        ? 230
-        : 165;
-    osc.frequency.setValueAtTime(baseFreq * pitchVar, now);
-    osc.frequency.exponentialRampToValueAtTime(34, now + (suppressed ? 0.06 : 0.12));
-    oscGain.gain.setValueAtTime(suppressed ? 0.18 : 0.42, now);
-    oscGain.gain.exponentialRampToValueAtTime(0.001, now + (suppressed ? 0.07 : 0.14));
-    osc.connect(oscGain).connect(this.masterGain);
-    osc.start(now);
-    osc.stop(now + 0.15);
+    // Shared saturated bus per shot gives authentic microphone crunch & cohesion
+    const shotBus = this.ctx.createGain();
+    shotBus.gain.value = 1.0;
+    const shaper = this.ctx.createWaveShaper();
+    shaper.curve = this.getShotDriveCurve(profile.drive);
+    shotBus.connect(shaper).connect(this.masterGain);
 
-    // 2. Ballistic crack noise burst
-    const noise = this.ctx.createBufferSource();
-    noise.buffer = this.noiseBuffer;
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = suppressed ? 'bandpass' : 'lowpass';
-    filter.frequency.setValueAtTime(
-      suppressed ? 1400 * pitchVar : weaponId === 'bora338' ? 3600 : 2800 * pitchVar,
-      now
+    // Layer 1: Supersonic muzzle whip/crack (very sharp 8-22ms high-pass transient)
+    this.triggerNoiseBurst(
+      this.noiseBuffer,
+      now,
+      profile.crackDur,
+      'highpass',
+      profile.crackFreq * pitchVar,
+      Math.max(1200, profile.crackFreq * 0.55),
+      0.7,
+      profile.crackGain,
+      shotBus,
+      0.0008
     );
-    filter.frequency.exponentialRampToValueAtTime(suppressed ? 380 : 220, now + 0.18);
 
-    const nGain = this.ctx.createGain();
-    const peak = suppressed ? 0.16 : weaponId === 'bora338' || weaponId === 'turan12' ? 0.58 : 0.4;
-    const dur = suppressed ? 0.09 : weaponId === 'bora338' ? 0.28 : 0.16;
-    nGain.gain.setValueAtTime(peak, now);
-    nGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    // Layer 2: Chamber blast body (warm pink noise swept lowpass for true ballistic boom)
+    const blastNode = this.triggerNoiseBurst(
+      pink,
+      now,
+      profile.blastDur,
+      suppressed ? 'bandpass' : 'lowpass',
+      profile.blastCutoffStart * pitchVar,
+      profile.blastCutoffEnd,
+      suppressed ? 1.15 : 0.72,
+      profile.blastGain,
+      shotBus,
+      0.0018
+    );
+    if (blastNode) {
+      this.sendToReverb(blastNode, profile.reverbSend);
+    }
 
-    noise.connect(filter).connect(nGain).connect(this.masterGain);
-    this.sendToReverb(nGain, suppressed ? 0.14 : weaponId === 'bora338' ? 0.72 : 0.45);
-    noise.start(now);
-    noise.stop(now + dur + 0.02);
+    // Layer 3: Low-end chest pressure thump (brown rumble + fast pitch-drop sine)
+    const sub = this.ctx.createOscillator();
+    const subGain = this.ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(profile.bodyFreqStart * pitchVar, now);
+    sub.frequency.exponentialRampToValueAtTime(profile.bodyFreqEnd, now + profile.bodyDur);
+    subGain.gain.setValueAtTime(0.001, now);
+    subGain.gain.linearRampToValueAtTime(profile.bodyGain, now + 0.0025);
+    subGain.gain.exponentialRampToValueAtTime(0.0008, now + profile.bodyDur + 0.02);
+    sub.connect(subGain).connect(shotBus);
+    sub.start(now);
+    sub.stop(now + profile.bodyDur + 0.03);
+
+    if (!suppressed) {
+      this.triggerNoiseBurst(
+        brown,
+        now,
+        profile.blastDur * 0.78,
+        'lowpass',
+        340,
+        72,
+        0.7,
+        profile.bodyGain * 0.45,
+        shotBus,
+        0.004
+      );
+    }
+
+    // Layer 4: Crisp mechanical bolt carrier clack + steel partial
+    const boltAt = now + profile.boltDelay;
+    this.triggerNoiseBurst(
+      this.noiseBuffer,
+      boltAt,
+      0.026,
+      'bandpass',
+      profile.boltFreq * pitchVar,
+      profile.boltFreq * 0.72,
+      2.8,
+      profile.boltGain,
+      this.masterGain,
+      0.0012
+    );
+    this.triggerModalPing(
+      boltAt + 0.004,
+      profile.boltFreq * 1.12 * pitchVar,
+      profile.boltFreq * 1.88 * pitchVar,
+      0.028,
+      profile.boltGain * 0.24,
+      this.masterGain
+    );
+
+    // Optional iconic secondary cycling foley (bolt-action sniper or pump shotgun)
+    if (profile.actionCycle === 'pump') {
+      const p0 = now + 0.24;
+      this.triggerNoiseBurst(this.noiseBuffer, p0, 0.065, 'bandpass', 1550, 1080, 2.6, 0.12, this.masterGain, 0.004);
+      this.triggerModalPing(p0 + 0.015, 2240, 3420, 0.032, 0.04, this.masterGain);
+      this.triggerNoiseBurst(this.noiseBuffer, p0 + 0.11, 0.06, 'bandpass', 1240, 1880, 2.8, 0.14, this.masterGain, 0.003);
+      this.triggerModalPing(p0 + 0.125, 1980, 3180, 0.036, 0.052, this.masterGain);
+    } else if (profile.actionCycle === 'bolt') {
+      const b0 = now + 0.32;
+      this.triggerModalPing(b0, 2100, 3380, 0.035, 0.045, this.masterGain); // lift
+      this.triggerNoiseBurst(this.noiseBuffer, b0 + 0.05, 0.095, 'bandpass', 1920, 1280, 3.0, 0.1, this.masterGain, 0.005); // pull back
+      this.triggerNoiseBurst(this.noiseBuffer, b0 + 0.22, 0.08, 'bandpass', 1480, 2160, 2.9, 0.11, this.masterGain, 0.004); // push forward
+      this.triggerModalPing(b0 + 0.29, 1780, 2940, 0.04, 0.055, this.masterGain); // lock down
+    }
   }
 
   /**
-   * True 3D HRTF + distance-attenuated gunfire for enemies & autonomous turrets.
+   * True 3D HRTF + distance-attenuated multi-layer gunfire for enemies & autonomous turrets.
    * `dy` is the vertical offset between the muzzle and the listener's ear so shots fired
    * from catwalks / crates pan by elevation as well as azimuth.
    */
@@ -596,69 +786,127 @@ export class TacticalAudio {
     if (dist > 68) return;
 
     const now = this.ctx.currentTime;
-    const atten = 1 / (1 + dist * 0.075);
-    // Keep the cached yaw fresh even if the engine skipped a listener update this frame
-    // (e.g. first shot after a respawn before the camera rig ticked).
+    const atten = 1 / (1 + dist * 0.072);
     if (Number.isFinite(listenerYaw)) {
       this.listenerYaw = listenerYaw;
     }
 
-    // Manual attenuation curve stays authoritative; the HRTF panner adds direction only.
     const dest: AudioNode = this.createSpatialOutput(dx, dy, dz, false) ?? this.masterGain;
+    const profile = getWeaponAcousticProfile(weaponId, suppressed);
+    const pitchVar = 0.9 + Math.random() * 0.2;
+    const pink = this.pinkNoiseBuffer ?? this.noiseBuffer;
 
-    const pitchVar = 0.88 + Math.random() * 0.22;
-    const noise = this.ctx.createBufferSource();
-    noise.buffer = this.noiseBuffer;
+    // Distance low-pass absorption: nearby shots crack sharply; distant shots boom warmly
+    const airCut = Math.max(580, profile.blastCutoffStart - dist * 34);
+    const bodyNode = this.triggerNoiseBurst(
+      pink,
+      now,
+      profile.blastDur * (1 + Math.min(0.4, dist * 0.008)),
+      suppressed ? 'bandpass' : 'lowpass',
+      suppressed ? 1150 * pitchVar : airCut * pitchVar,
+      Math.max(120, profile.blastCutoffEnd),
+      suppressed ? 1.2 : 0.72,
+      Math.max(0.01, profile.blastGain * 0.85 * atten),
+      dest,
+      0.002 + dist * 0.00025
+    );
+    if (bodyNode) {
+      const wetSend = suppressed ? 0.1 : Math.min(0.88, 0.3 + dist * 0.012);
+      this.sendToReverb(bodyNode, wetSend);
+    }
 
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = suppressed ? 'bandpass' : 'lowpass';
-    // Distant shots lose high-frequency crispness
-    const distCut = Math.max(680, (weaponId === 'bora338' ? 3200 : 2400) - dist * 28);
-    filter.frequency.setValueAtTime(suppressed ? 1100 * pitchVar : distCut * pitchVar, now);
-    filter.frequency.exponentialRampToValueAtTime(220, now + 0.14);
-
-    const gain = this.ctx.createGain();
-    const basePeak = suppressed ? 0.14 : weaponId === 'bora338' ? 0.44 : 0.32;
-    const dur = suppressed ? 0.08 : weaponId === 'bora338' ? 0.22 : 0.13;
-    gain.gain.setValueAtTime(Math.max(0.01, basePeak * atten), now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
-
-    noise.connect(filter).connect(gain).connect(dest);
-    // Distant gunfire carries stronger acoustic canyon/courtyard reverb tail
-    const wetSend = suppressed ? 0.1 : Math.min(0.85, 0.28 + dist * 0.012);
-    this.sendToReverb(gain, wetSend);
-    noise.start(now);
-    noise.stop(now + dur + 0.02);
+    // Crisp near/mid-range crack layer (attenuates faster with distance than boom)
+    if (dist < 36 && !suppressed) {
+      const crackAtten = atten * (1 - dist / 40);
+      this.triggerNoiseBurst(
+        this.noiseBuffer,
+        now,
+        profile.crackDur,
+        'highpass',
+        Math.max(1400, profile.crackFreq * 0.85 - dist * 40),
+        900,
+        0.7,
+        profile.crackGain * 0.65 * crackAtten,
+        dest,
+        0.001
+      );
+    }
   }
 
   public playFootstep(surface: SurfaceMaterial, mode: 'run' | 'slide'): void {
     if (this.muted || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const filter = this.ctx.createBiquadFilter();
+    const p = getFootstepAcousticProfile(surface, mode);
+    const jitter = 0.9 + Math.random() * 0.2;
+    const pink = this.pinkNoiseBuffer ?? this.noiseBuffer;
 
-    const freqMap: Record<SurfaceMaterial, number> = {
-      stone: 680,
-      metal: 1550,
-      wood: 480,
-      snow: 1100,
-      sand: 920,
-      water: 760,
-    };
+    // 1. Grounded boot-heel impact thump
+    const heel = this.ctx.createOscillator();
+    const hGain = this.ctx.createGain();
+    heel.type = 'sine';
+    heel.frequency.setValueAtTime(p.heelFreqStart * jitter, now);
+    heel.frequency.exponentialRampToValueAtTime(p.heelFreqEnd, now + 0.065);
+    hGain.gain.setValueAtTime(0.001, now);
+    hGain.gain.linearRampToValueAtTime(p.heelGain, now + 0.003);
+    hGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.075);
+    heel.connect(hGain).connect(this.masterGain);
+    heel.start(now);
+    heel.stop(now + 0.085);
 
-    filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(freqMap[surface] * (0.9 + Math.random() * 0.2), now);
-    filter.Q.value = surface === 'metal' ? 4.2 : surface === 'water' ? 1.1 : 1.8;
+    // 2. Surface grit / scrape texture (double crunch on snow/sand/gravel/water)
+    this.triggerNoiseBurst(
+      surface === 'snow' || surface === 'stone' ? this.noiseBuffer : pink,
+      now,
+      p.gritDur,
+      'bandpass',
+      p.gritFreq * jitter,
+      p.gritFreq * (mode === 'slide' ? 0.65 : 0.82),
+      p.gritQ,
+      p.gritGain,
+      this.masterGain,
+      mode === 'slide' ? 0.015 : 0.004
+    );
 
-    const gain = this.ctx.createGain();
-    const dur = mode === 'slide' ? 0.26 : surface === 'water' ? 0.11 : 0.07;
-    gain.gain.setValueAtTime(mode === 'slide' ? 0.18 : surface === 'water' ? 0.12 : 0.09, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    if (p.secondaryDelay > 0) {
+      this.triggerNoiseBurst(
+        pink,
+        now + p.secondaryDelay,
+        p.gritDur * 0.8,
+        'bandpass',
+        p.gritFreq * 1.18 * jitter,
+        p.gritFreq * 0.72,
+        p.gritQ * 0.85,
+        p.gritGain * 0.72,
+        this.masterGain,
+        0.006
+      );
+    }
 
-    src.connect(filter).connect(gain).connect(this.masterGain);
-    src.start(now);
-    src.stop(now + dur + 0.02);
+    // 3. Surface modal resonance (metal catwalk ring, hollow wood knock, water plop)
+    if (p.ringFreq > 0 && p.ringGain > 0) {
+      this.triggerModalPing(
+        now,
+        p.ringFreq * jitter,
+        p.ringFreq * (surface === 'metal' ? 2.13 : 1.48) * jitter,
+        surface === 'metal' ? 0.14 : 0.075,
+        p.ringGain,
+        this.masterGain
+      );
+    }
+
+    // 4. Subtle tactical nylon / pouch gear rustle
+    this.triggerNoiseBurst(
+      pink,
+      now + 0.01,
+      0.075,
+      'highpass',
+      2200,
+      1600,
+      0.8,
+      p.gearGain,
+      this.masterGain,
+      0.012
+    );
   }
 
   public playHitmarker(headshot: boolean, kill: boolean): void {
@@ -712,31 +960,11 @@ export class TacticalAudio {
   public playWeaponDraw(): void {
     if (this.muted || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
-    // Cloth/sling rustle + crisp steel bolt seating click
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const bp = this.ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(980, now);
-    bp.frequency.exponentialRampToValueAtTime(1650, now + 0.11);
-    bp.Q.value = 1.6;
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(0.08, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
-    src.connect(bp).connect(g).connect(this.masterGain);
-    src.start(now);
-    src.stop(now + 0.13);
-
-    const click = this.ctx.createOscillator();
-    const cg = this.ctx.createGain();
-    click.type = 'triangle';
-    click.frequency.setValueAtTime(1520, now + 0.09);
-    click.frequency.exponentialRampToValueAtTime(720, now + 0.135);
-    cg.gain.setValueAtTime(0.095, now + 0.09);
-    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-    click.connect(cg).connect(this.masterGain);
-    click.start(now + 0.09);
-    click.stop(now + 0.15);
+    const pink = this.pinkNoiseBuffer ?? this.noiseBuffer;
+    // Layered Cordura sling / jacket rustle + crisp damped steel latch detent
+    this.triggerNoiseBurst(pink, now, 0.15, 'bandpass', 920, 1780, 1.35, 0.11, this.masterGain, 0.025);
+    this.triggerNoiseBurst(this.noiseBuffer, now + 0.09, 0.032, 'bandpass', 2450, 1380, 3.2, 0.12, this.masterGain, 0.002);
+    this.triggerModalPing(now + 0.095, 1960, 3140, 0.045, 0.042, this.masterGain);
   }
 
   public playGrenadeBounce(distanceMeters: number): void {
@@ -803,48 +1031,39 @@ export class TacticalAudio {
   public playImpact(wallMat: WallbangMaterial): void {
     if (this.muted || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
+    const pink = this.pinkNoiseBuffer ?? this.noiseBuffer;
     if (wallMat === 'metal') {
-      // Metallic ricochet ping
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = 'triangle';
-      const base = 1850 + Math.random() * 650;
-      osc.frequency.setValueAtTime(base, now);
-      osc.frequency.exponentialRampToValueAtTime(base * 0.62, now + 0.09);
-      gain.gain.setValueAtTime(0.09, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
-      osc.connect(gain).connect(this.masterGain);
-      osc.start(now);
-      osc.stop(now + 0.11);
+      // Crisp steel spark crack + dual-partial ricochet Doppler whine
+      const base = 1950 + Math.random() * 680;
+      this.triggerNoiseBurst(this.noiseBuffer, now, 0.024, 'highpass', 3200, 1800, 1.4, 0.16, this.masterGain, 0.001);
+      this.triggerModalPing(now, base, base * 1.57, 0.11, 0.085, this.masterGain);
+      const whine = this.ctx.createOscillator();
+      const wg = this.ctx.createGain();
+      whine.type = 'sine';
+      whine.frequency.setValueAtTime(base * 1.15, now + 0.006);
+      whine.frequency.exponentialRampToValueAtTime(base * 0.44, now + 0.12);
+      wg.gain.setValueAtTime(0.048, now + 0.006);
+      wg.gain.exponentialRampToValueAtTime(0.0005, now + 0.13);
+      whine.connect(wg).connect(this.masterGain);
+      whine.start(now + 0.006);
+      whine.stop(now + 0.14);
       return;
     }
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(wallMat === 'wood' ? 520 : 1240, now);
-    filter.Q.value = wallMat === 'wood' ? 1.5 : 2.6;
-    const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0.11, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
-    src.connect(filter).connect(gain).connect(this.masterGain);
-    src.start(now);
-    src.stop(now + 0.085);
+    // Wood / stone: dense impact chunk thud + delayed scattered debris grains
+    const center = wallMat === 'wood' ? 540 : 1480;
+    this.triggerNoiseBurst(pink, now, 0.075, 'bandpass', center, center * 0.55, wallMat === 'wood' ? 1.4 : 2.1, 0.15, this.masterGain, 0.0015);
+    this.triggerNoiseBurst(this.noiseBuffer, now + 0.018, 0.085, 'bandpass', center * 1.8, center * 0.9, 1.7, 0.075, this.masterGain, 0.008);
+    if (wallMat === 'wood') {
+      this.triggerModalPing(now, 240, 390, 0.06, 0.07, this.masterGain);
+    }
   }
 
   public playEmptyClick(): void {
-    if (this.muted || !this.ctx || !this.masterGain) return;
+    if (this.muted || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = 'square';
-    osc.frequency.setValueAtTime(1120, now);
-    osc.frequency.exponentialRampToValueAtTime(420, now + 0.025);
-    gain.gain.setValueAtTime(0.11, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.03);
-    osc.connect(gain).connect(this.masterGain);
-    osc.start(now);
-    osc.stop(now + 0.035);
+    // Realistic dry-fire hammer/firing-pin snap (filtered transient + tight steel ping)
+    this.triggerNoiseBurst(this.noiseBuffer, now, 0.022, 'bandpass', 2650, 1280, 3.4, 0.14, this.masterGain, 0.001);
+    this.triggerModalPing(now, 1840, 3120, 0.026, 0.055, this.masterGain);
   }
 
   public playUiClick(): void {
@@ -863,54 +1082,72 @@ export class TacticalAudio {
   }
 
   /**
-   * 4-stage mechanical tactical reload foley synchronized with the reload animation:
-   * 1. Mag catch click, 2. Mag withdraw slide, 3. Fresh mag lock thump, 4. Metallic bolt rack.
+   * 4-stage mechanical tactical reload foley synchronized with weapon-specific animation curves.
+   * Uses filtered metallic scrapes, hollow polymer magwell thumps, and spring-loaded bolt locks.
    */
-  public playReload(durationSec = 1.9): void {
-    if (this.muted || !this.ctx || !this.masterGain) return;
+  public playReload(durationSec = 1.9, weaponId: WeaponId = 'mpt76x'): void {
+    if (this.muted || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
     const d = Math.max(0.6, durationSec);
+    const pink = this.pinkNoiseBuffer ?? this.noiseBuffer;
+    const events = getReloadFoleyEvents(weaponId, d);
 
-    const clicks: Array<{ t: number; f1: number; f2: number; gain: number; dur: number; type: OscillatorType }> = [
-      { t: 0.06, f1: 920, f2: 480, gain: 0.09, dur: 0.04, type: 'square' }, // Mag release latch
-      { t: d * 0.28, f1: 310, f2: 210, gain: 0.1, dur: 0.075, type: 'triangle' }, // Mag out slide
-      { t: d * 0.64, f1: 240, f2: 115, gain: 0.16, dur: 0.08, type: 'triangle' }, // Mag slam seat
-      { t: d * 0.84, f1: 1180, f2: 680, gain: 0.12, dur: 0.065, type: 'sawtooth' }, // Bolt rack pull
-      { t: d * 0.92, f1: 1560, f2: 880, gain: 0.11, dur: 0.045, type: 'square' }, // Bolt forward lock
-    ];
+    for (const ev of events) {
+      const t = now + ev.timeFrac * d;
+      if (ev.kind === 'latch') {
+        this.triggerNoiseBurst(this.noiseBuffer, t, ev.dur, 'bandpass', ev.freq, ev.freq * 0.62, 3.8, ev.gain, this.masterGain, 0.001);
+        this.triggerModalPing(t, ev.freq * 0.85, ev.freq * 1.48, 0.026, ev.gain * 0.34, this.masterGain);
+      } else if (ev.kind === 'slideOut') {
+        // Hollow polymer/steel magazine scrape sliding down magwell
+        this.triggerNoiseBurst(pink, t, ev.dur, 'bandpass', ev.freq, ev.freq * 0.68, 2.2, ev.gain, this.masterGain, 0.012);
+        this.triggerNoiseBurst(this.noiseBuffer, t + 0.01, ev.dur * 0.7, 'highpass', 2400, 1400, 1.2, ev.gain * 0.3, this.masterGain, 0.01);
+      } else if (ev.kind === 'magSeat') {
+        // Solid polymer/metal slam thump + spring detent click
+        const thump = this.ctx.createOscillator();
+        const tg = this.ctx.createGain();
+        thump.type = 'sine';
+        thump.frequency.setValueAtTime(195, t);
+        thump.frequency.exponentialRampToValueAtTime(68, t + ev.dur);
+        tg.gain.setValueAtTime(0.001, t);
+        tg.gain.linearRampToValueAtTime(ev.gain * 0.85, t + 0.003);
+        tg.gain.exponentialRampToValueAtTime(0.0005, t + ev.dur + 0.01);
+        thump.connect(tg).connect(this.masterGain);
+        thump.start(t);
+        thump.stop(t + ev.dur + 0.02);
 
-    for (const c of clicks) {
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = c.type;
-      osc.frequency.setValueAtTime(c.f1, now + c.t);
-      osc.frequency.exponentialRampToValueAtTime(c.f2, now + c.t + c.dur);
-      gain.gain.setValueAtTime(c.gain, now + c.t);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + c.t + c.dur);
-      osc.connect(gain).connect(this.masterGain);
-      osc.start(now + c.t);
-      osc.stop(now + c.t + c.dur + 0.01);
+        this.triggerNoiseBurst(pink, t, ev.dur * 0.85, 'bandpass', ev.freq, ev.freq * 0.65, 2.4, ev.gain * 0.9, this.masterGain, 0.002);
+        this.triggerModalPing(t + 0.008, 1780, 2940, 0.032, ev.gain * 0.25, this.masterGain);
+      } else if (ev.kind === 'boltPull') {
+        // Steel-on-steel receiver slide scrape
+        this.triggerNoiseBurst(this.noiseBuffer, t, ev.dur, 'bandpass', ev.freq * 0.82, ev.freq * 1.18, 3.2, ev.gain, this.masterGain, 0.008);
+        this.triggerModalPing(t + ev.dur * 0.65, ev.freq * 0.95, ev.freq * 1.62, 0.025, ev.gain * 0.22, this.masterGain);
+      } else {
+        // Heavy spring-driven bolt release slam forward into battery
+        this.triggerNoiseBurst(this.noiseBuffer, t, ev.dur, 'bandpass', ev.freq, ev.freq * 0.56, 2.8, ev.gain * 1.1, this.masterGain, 0.0015);
+        this.triggerModalPing(t, ev.freq * 0.92, ev.freq * 1.56, 0.042, ev.gain * 0.42, this.masterGain);
+        this.triggerModalPing(t + 0.006, 860, 1420, 0.045, ev.gain * 0.22, this.masterGain);
+      }
     }
   }
 
   /**
-   * Subtle metallic brass casing ping when ejected shells strike stone or steel flooring.
+   * Decaying multi-bounce metallic brass casing pings tailored to ground surface.
    */
   public playShellClink(surface: SurfaceMaterial): void {
     if (this.muted || !this.ctx || !this.masterGain) return;
-    if (surface === 'snow' || surface === 'sand' || surface === 'water') return;
+    const bounces = getShellBounceSchedule(surface, Math.random());
+    if (bounces.length === 0) return;
     const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = 'sine';
-    const base = (surface === 'metal' ? 4600 : 3850) * (0.9 + Math.random() * 0.22);
-    osc.frequency.setValueAtTime(base, now);
-    osc.frequency.exponentialRampToValueAtTime(base * 0.86, now + 0.055);
-    gain.gain.setValueAtTime(0.032, now);
-    gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.06);
-    osc.connect(gain).connect(this.masterGain);
-    osc.start(now);
-    osc.stop(now + 0.065);
+    for (const b of bounces) {
+      this.triggerModalPing(
+        now + b.timeOffset,
+        b.freqPrimary,
+        b.freqSecondary,
+        b.dur,
+        b.gain,
+        this.masterGain
+      );
+    }
   }
 
   /**
@@ -1051,22 +1288,45 @@ export class TacticalAudio {
     if (this.muted || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
     this.triggerSidechainDuck();
     const now = this.ctx.currentTime;
+    const pink = this.pinkNoiseBuffer ?? this.noiseBuffer;
+    const brown = this.brownNoiseBuffer ?? pink;
 
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(540, now);
-    filter.frequency.exponentialRampToValueAtTime(65, now + 0.55);
+    // 1. Supersonic pressure crack
+    this.triggerNoiseBurst(this.noiseBuffer, now, 0.04, 'highpass', 2400, 720, 0.7, 0.42, this.masterGain, 0.001);
 
-    const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0.55, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
+    // 2. Sub-bass concussive shockwave
+    const sub = this.ctx.createOscillator();
+    const subGain = this.ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(108, now);
+    sub.frequency.exponentialRampToValueAtTime(22, now + 0.72);
+    subGain.gain.setValueAtTime(0.001, now);
+    subGain.gain.linearRampToValueAtTime(0.56, now + 0.006);
+    subGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.78);
+    sub.connect(subGain).connect(this.masterGain);
+    sub.start(now);
+    sub.stop(now + 0.8);
 
-    src.connect(filter).connect(gain).connect(this.masterGain);
-    this.sendToReverb(gain, 0.85);
-    src.start(now);
-    src.stop(now + 0.65);
+    // 3. Heavy brown-noise blast roar into biome reverb
+    const roar = this.triggerNoiseBurst(brown, now, 0.95, 'lowpass', 780, 58, 0.7, 0.65, this.masterGain, 0.004);
+    if (roar) this.sendToReverb(roar, 0.86);
+
+    // 4. Staggered tumbling debris rain tail
+    for (let i = 0; i < 4; i++) {
+      const dt = 0.08 + i * 0.11 + Math.random() * 0.07;
+      this.triggerNoiseBurst(
+        pink,
+        now + dt,
+        0.12 + Math.random() * 0.08,
+        'bandpass',
+        950 + Math.random() * 1400,
+        420,
+        1.8,
+        0.095 * (1 - i * 0.18),
+        this.masterGain,
+        0.008
+      );
+    }
   }
 
   public playBombBeep(urgent: boolean): void {
@@ -1101,21 +1361,13 @@ export class TacticalAudio {
   }
 
   public playSelectorClick(): void {
-    if (this.muted || !this.ctx || !this.masterGain) return;
+    if (this.muted || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
-    // Two-detent crisp metallic fire-selector switch click
-    [0, 0.028].forEach((offset, idx) => {
-      const osc = this.ctx!.createOscillator();
-      const gain = this.ctx!.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(idx === 0 ? 1950 : 2650, now + offset);
-      osc.frequency.exponentialRampToValueAtTime(idx === 0 ? 780 : 1120, now + offset + 0.022);
-      gain.gain.setValueAtTime(idx === 0 ? 0.12 : 0.16, now + offset);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.025);
-      osc.connect(gain).connect(this.masterGain!);
-      osc.start(now + offset);
-      osc.stop(now + offset + 0.03);
-    });
+    // Two-detent crisp metallic fire-selector switch foley
+    this.triggerNoiseBurst(this.noiseBuffer, now, 0.018, 'bandpass', 2600, 1400, 3.6, 0.11, this.masterGain, 0.001);
+    this.triggerModalPing(now, 2120, 3480, 0.022, 0.045, this.masterGain);
+    this.triggerNoiseBurst(this.noiseBuffer, now + 0.028, 0.022, 'bandpass', 3200, 1750, 3.8, 0.13, this.masterGain, 0.001);
+    this.triggerModalPing(now + 0.028, 2680, 4120, 0.026, 0.055, this.masterGain);
   }
 
   public playBreathCue(kind: 'inhale' | 'exhale'): void {
@@ -1184,18 +1436,11 @@ export class TacticalAudio {
   }
 
   public playFlashlightClick(on: boolean): void {
-    if (this.muted || !this.ctx || !this.masterGain) return;
+    if (this.muted || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = 'square';
-    osc.frequency.setValueAtTime(on ? 2350 : 1650, now);
-    osc.frequency.exponentialRampToValueAtTime(on ? 1200 : 720, now + 0.018);
-    gain.gain.setValueAtTime(0.09, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.022);
-    osc.connect(gain).connect(this.masterGain);
-    osc.start(now);
-    osc.stop(now + 0.025);
+    const f = on ? 3100 : 2350;
+    this.triggerNoiseBurst(this.noiseBuffer, now, 0.018, 'bandpass', f, f * 0.55, 3.6, 0.12, this.masterGain, 0.001);
+    this.triggerModalPing(now, f * 0.85, f * 1.4, 0.022, 0.04, this.masterGain);
   }
 
   public playMultiKillSting(tier: 'double' | 'triple' | 'quad' | 'ace'): void {
@@ -1290,32 +1535,13 @@ export class TacticalAudio {
   }
 
   public playShieldRicochet(): void {
-    if (this.muted || !this.ctx || !this.masterGain) return;
+    if (this.muted || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
-    // Sharp tungsten-on-ceramic metallic ricochet ping
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = 'triangle';
     const base = 2400 + Math.random() * 550;
-    osc.frequency.setValueAtTime(base, now);
-    osc.frequency.exponentialRampToValueAtTime(base * 0.42, now + 0.14);
-    gain.gain.setValueAtTime(0.2, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
-    osc.connect(gain).connect(this.masterGain);
-    osc.start(now);
-    osc.stop(now + 0.17);
-
-    // Metallic overtone clang
-    const clang = this.ctx.createOscillator();
-    const cGain = this.ctx.createGain();
-    clang.type = 'sawtooth';
-    clang.frequency.setValueAtTime(980, now);
-    clang.frequency.exponentialRampToValueAtTime(520, now + 0.08);
-    cGain.gain.setValueAtTime(0.08, now);
-    cGain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
-    clang.connect(cGain).connect(this.masterGain);
-    clang.start(now);
-    clang.stop(now + 0.1);
+    // Tungsten-on-ceramic crack + dual inharmonic armor plate clang
+    this.triggerNoiseBurst(this.noiseBuffer, now, 0.032, 'highpass', 2800, 1400, 1.8, 0.18, this.masterGain, 0.001);
+    this.triggerModalPing(now, base, base * 1.62, 0.15, 0.14, this.masterGain);
+    this.triggerModalPing(now + 0.005, 840, 1340, 0.095, 0.09, this.masterGain);
   }
 
   public playShieldShatter(): void {

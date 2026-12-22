@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { describe, it } from 'node:test';
 import {
   MobileAttestationService,
+  decodeCborValue,
+  evaluatePlayIntegrityPayload,
   resolveMobileAttestationConfig,
 } from './mobileAttestation';
 
@@ -98,7 +101,7 @@ describe('MobileAttestationService (fail-closed Play Integrity & App Attest)', (
     assert.equal(validIos.code, 'ATTESTATION_NOT_CONFIGURED');
   });
 
-  it('rejects expired nonces and never fabricates verified responses even when env vars exist', () => {
+  it('rejects expired nonces and never fabricates verified responses on sync path', () => {
     const service = new MobileAttestationService({
       androidConfigured: true,
       iosConfigured: true,
@@ -132,5 +135,155 @@ describe('MobileAttestationService (fail-closed Play Integrity & App Attest)', (
     assert.equal(configuredRes.ok, false);
     assert.equal(configuredRes.status, 503);
     assert.equal(configuredRes.code, 'ATTESTATION_VERIFIER_PENDING');
+  });
+
+  it('decodes valid CBOR maps and rejects malformed or oversized containers', () => {
+    // { "fmt": "apple-appattest" } -> a1 63 "fmt" 6f "apple-appattest"
+    const key = Buffer.from('fmt', 'utf8');
+    const val = Buffer.from('apple-appattest', 'utf8');
+    const valid = Buffer.concat([
+      Buffer.from([0xa1, 0x60 + key.length]),
+      key,
+      Buffer.from([0x60 + val.length]),
+      val,
+    ]);
+    const decoded = decodeCborValue(valid);
+    assert.deepEqual(decoded?.value, { fmt: 'apple-appattest' });
+
+    // Oversized array header (length 200 > MAX_CBOR_CONTAINER_ITEMS)
+    const oversized = Buffer.from([0x98, 200]);
+    assert.equal(decodeCborValue(oversized), null);
+  });
+
+  it('evaluates Play Integrity verdicts strictly', () => {
+    const basePayload = {
+      requestDetails: { requestPackageName: 'com.tonyukuk.fedaileri', requestHash: 'hash-1234567890123456' },
+      appIntegrity: { appRecognitionVerdict: 'PLAY_RECOGNIZED' },
+      deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_DEVICE_INTEGRITY'] },
+      accountDetails: { appLicensingVerdict: 'UNLICENSED' },
+    };
+
+    assert.equal(
+      evaluatePlayIntegrityPayload(basePayload, 'com.tonyukuk.fedaileri', 'hash-1234567890123456', false).ok,
+      true
+    );
+    assert.equal(
+      evaluatePlayIntegrityPayload(basePayload, 'com.tonyukuk.fedaileri', 'hash-1234567890123456', true).code,
+      'PLAY_LICENSE_REQUIRED'
+    );
+    assert.equal(
+      evaluatePlayIntegrityPayload(basePayload, 'com.other.app', 'hash-1234567890123456', false).code,
+      'PLAY_PACKAGE_MISMATCH'
+    );
+    assert.equal(
+      evaluatePlayIntegrityPayload(basePayload, 'com.tonyukuk.fedaileri', 'wrong-hash-123456789', false).code,
+      'PLAY_NONCE_MISMATCH'
+    );
+  });
+
+  it('signs and verifies HMAC attestation proof tokens and rejects tampering', () => {
+    const service = new MobileAttestationService({
+      androidConfigured: false,
+      iosConfigured: false,
+      nonceTtlMs: 60_000,
+      maxOutstandingNonces: 10,
+      signingSecret: 'test-signing-secret-value-123456',
+    });
+
+    const proof = service.signAttestationProof('android', 'a'.repeat(48), 1_000);
+    const verified = service.verifyAttestationProofToken(proof.token, 2_000);
+    assert.equal(verified.valid, true);
+    assert.equal(verified.platform, 'android');
+
+    const tampered = `${proof.token.slice(0, -1)}X`;
+    assert.equal(service.verifyAttestationProofToken(tampered, 2_000).valid, false);
+    assert.equal(service.verifyAttestationProofToken(proof.token, proof.expiresAtMs + 1).valid, false);
+  });
+
+  it('executes async Google Play Integrity RS256 OAuth + decodeIntegrityToken flow cleanly', async () => {
+    const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const saJson = JSON.stringify({
+      client_email: 'integrity@test.iam.gserviceaccount.com',
+      private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+      token_uri: 'https://oauth2.googleapis.com/token',
+    });
+
+    const mockFetch = (async (url: string | URL | Request) => {
+      const target = String(url);
+      if (target === 'https://oauth2.googleapis.com/token') {
+        return new Response(JSON.stringify({ access_token: 'tok-mock', expires_in: 3600 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          tokenPayloadExternal: {
+            requestDetails: {
+              requestPackageName: 'com.tonyukuk.fedaileri',
+              requestHash: 'req-hash-0123456789abcdef',
+            },
+            appIntegrity: { appRecognitionVerdict: 'PLAY_RECOGNIZED' },
+            deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_STRONG_INTEGRITY'] },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const service = new MobileAttestationService(
+      {
+        androidConfigured: true,
+        iosConfigured: false,
+        nonceTtlMs: 60_000,
+        maxOutstandingNonces: 100,
+        playIntegrityServiceAccountJson: saJson,
+        playIntegrityPackageName: 'com.tonyukuk.fedaileri',
+        signingSecret: 'unit-test-hmac-secret',
+      },
+      { fetchFn: mockFetch }
+    );
+
+    const { nonce } = service.issueNonce(10_000);
+    const res = await service.verifyRequest(
+      {
+        platform: 'android',
+        nonce,
+        token: 'J'.repeat(64),
+        requestHash: 'req-hash-0123456789abcdef',
+      },
+      10_100
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.verified, true);
+    assert.equal(res.status, 200);
+    assert.ok(res.attestationToken);
+    assert.equal(service.verifyAttestationProofToken(res.attestationToken!, 10_200).valid, true);
+  });
+
+  it('fails closed for iOS App Attest when Apple Root CA PEM is missing', async () => {
+    const service = new MobileAttestationService({
+      androidConfigured: false,
+      iosConfigured: true,
+      nonceTtlMs: 60_000,
+      maxOutstandingNonces: 100,
+      appleKeyId: 'K'.repeat(24),
+      appleTeamId: 'TEAM123456',
+      appleBundleId: 'com.tonyukuk.fedaileri',
+    });
+
+    const { nonce } = service.issueNonce(1_000);
+    const res = await service.verifyRequest(
+      {
+        platform: 'ios',
+        nonce,
+        attestationObject: 'C'.repeat(64),
+        keyId: 'K'.repeat(24),
+      },
+      1_100
+    );
+    assert.equal(res.ok, false);
+    assert.equal(res.status, 503);
+    assert.equal(res.code, 'APPLE_ROOT_CA_MISSING');
   });
 });

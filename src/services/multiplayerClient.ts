@@ -8,6 +8,7 @@ import type {
   ClientToServerMessage,
   LobbyChatEntry,
   LobbyStatePayload,
+  MatchSettledPayload,
   PublicLobbySummary,
   QuickMatchRequest,
   RemotePlayerState,
@@ -20,6 +21,7 @@ export interface MultiplayerClientHandlers {
   onWelcome?: (clientId: string) => void;
   onLobbyState?: (state: LobbyStatePayload | null) => void;
   onSnapshot?: (players: RemotePlayerState[], fedaiScore: number, hostileScore: number) => void;
+  onMatchSettled?: (payload: MatchSettledPayload) => void;
   onCombatFire?: (shooterId: string, weaponId: WeaponId, fireSeq: number) => void;
   onCombatHit?: (payload: {
     attackerId: string;
@@ -28,6 +30,7 @@ export interface MultiplayerClientHandlers {
     remainingHp: number;
     remainingArmor: number;
     isHeadshot: boolean;
+    wallbanged?: boolean;
   }) => void;
   onCombatElim?: (payload: {
     attackerId: string;
@@ -225,14 +228,52 @@ export class MultiplayerClient {
     this.ws!.send(JSON.stringify({ type: 'player:fire', payload: { weaponId } }));
   }
 
-  sendHitClaim(targetId: string, weaponId: WeaponId, isHeadshot: boolean): void {
+  sendHitClaim(
+    targetId: string,
+    weaponId: WeaponId,
+    isHeadshot: boolean,
+    aimDir?: { x: number; y: number; z: number }
+  ): void {
     if (!this.isConnected()) return;
     this.ws!.send(
       JSON.stringify({
         type: 'player:hit',
-        payload: { targetId, weaponId, isHeadshot },
+        payload: {
+          targetId,
+          weaponId,
+          isHeadshot,
+          aimDir,
+          clientRttMs: this.rttMs ?? undefined,
+        },
       })
     );
+  }
+
+  async claimOnlineMatchProgression(uid?: string | null): Promise<MatchSettledPayload | null> {
+    if (!this.clientId || !this.resumeToken) return null;
+    try {
+      const res = await fetch('/api/progression/claim', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clientId: this.clientId,
+          sessionToken: this.resumeToken,
+          uid: uid ?? undefined,
+        }),
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as {
+        ok?: boolean;
+        receipt?: { payload: MatchSettledPayload; token: string };
+      };
+      if (!data.ok || !data.receipt?.payload || !data.receipt?.token) return null;
+      return {
+        ...data.receipt.payload,
+        receiptToken: data.receipt.token,
+      };
+    } catch {
+      return null;
+    }
   }
 
   dispose(): void {
@@ -336,6 +377,9 @@ export class MultiplayerClient {
         );
         break;
       }
+      case 'match:settled':
+        this.handlers.onMatchSettled?.(msg.payload);
+        break;
       case 'combat:fire':
         this.handlers.onCombatFire?.(
           msg.payload.shooterId,

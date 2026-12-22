@@ -61,27 +61,27 @@ function createGunsmithMaterialKit(maxAniso: number): PreviewMaterialKit {
   );
   const gunFde = track(
     new THREE.MeshPhysicalNodeMaterial({
-      color: 0x8c7758,
-      roughness: 0.48,
-      metalness: 0.16,
-      clearcoat: 0.18,
-      clearcoatRoughness: 0.42,
+      color: 0x4b4235,
+      roughness: 0.62,
+      metalness: 0.08,
+      clearcoat: 0.08,
+      clearcoatRoughness: 0.55,
     })
   );
   const gunBarrel = track(
     new THREE.MeshPhysicalNodeMaterial({
-      color: 0x2d343e,
-      roughness: 0.26,
-      metalness: 0.92,
-      clearcoat: 0.38,
-      clearcoatRoughness: 0.22,
+      color: 0x252b34,
+      roughness: 0.24,
+      metalness: 0.94,
+      clearcoat: 0.42,
+      clearcoatRoughness: 0.2,
     })
   );
   const gunPolymer = track(
     new THREE.MeshStandardNodeMaterial({
-      color: 0x1e242c,
-      roughness: 0.68,
-      metalness: 0.12,
+      color: 0x161a21,
+      roughness: 0.72,
+      metalness: 0.08,
     })
   );
   const brushedBronze = track(
@@ -243,31 +243,31 @@ export const GunsmithPreview3D: React.FC<GunsmithPreview3DProps> = ({
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     renderer.setSize(width, height);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.18;
+    renderer.toneMappingExposure = 1.04;
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0f1722);
+    scene.background = new THREE.Color(0x0b111a);
 
     const camera = new THREE.PerspectiveCamera(34, width / height, 0.05, 16);
 
-    // 3-Point Armory Studio Lighting (warm key + slate hemisphere + Neo-Göktürk turquoise/gold rim)
-    const hemiLight = new THREE.HemisphereLight(0xdbe7f5, 0x1a2433, 1.35);
+    // High-contrast 3-Point Armory Studio Lighting (sculpts bevels & metallic sheen without washout)
+    const hemiLight = new THREE.HemisphereLight(0xc9dbf0, 0x111722, 0.58);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xfff2de, 3.15);
-    keyLight.position.set(1.9, 2.3, 2.1);
+    const keyLight = new THREE.DirectionalLight(0xfff0d6, 2.75);
+    keyLight.position.set(1.9, 2.4, 2.1);
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0x2dd4bf, 2.3);
-    rimLight.position.set(-2.1, 1.15, -1.7);
+    const rimLight = new THREE.DirectionalLight(0x2dd4bf, 2.45);
+    rimLight.position.set(-2.2, 1.25, -1.6);
     scene.add(rimLight);
 
-    const fillLight = new THREE.DirectionalLight(0xd4a948, 0.95);
-    fillLight.position.set(0.5, -1.1, 1.6);
+    const fillLight = new THREE.DirectionalLight(0xd4a948, 0.42);
+    fillLight.position.set(0.6, -1.1, 1.6);
     scene.add(fillLight);
 
     // Refined Neo-Göktürk Gunmetal Turntable Pedestal with concentric Orkhon gold & turquoise rings

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { GameModeId, WeaponId } from '../game/types';
 import {
   AUTHORITATIVE_WEAPON_DAMAGE,
@@ -15,18 +16,27 @@ import {
   type RemotePlayerState,
 } from '../game/multiplayerProtocol';
 import { sanitizeWeaponSkinId } from '../game/weaponSkins';
+import { resolveServerRegion, type ServerRegionId } from './clusterCoordinator';
+import {
+  validateAuthoritativeShot,
+  type Vec3,
+} from './combatValidator';
+import type { AuthoritativePlayerMatchStats } from './progressionSigner';
 
 interface PoseHistorySample {
   tMs: number;
   x: number;
   y: number;
   z: number;
+  crouchBlend: number;
 }
 
 interface ServerPlayerRecord extends RemotePlayerState {
+  headshots: number;
   lastFireMs: number;
   lastHitClaimMs: number;
   lastChatMs: number;
+  lastPoseMs: number;
   respawnAtMs: number | null;
   poseHistory: PoseHistorySample[];
 }
@@ -40,8 +50,11 @@ interface HeldSessionReservation {
 
 interface ServerLobbyRecord {
   lobbyId: string;
+  matchId: string;
   mode: GameModeId;
+  region: ServerRegionId;
   status: LobbyStatus;
+  matchSettled: boolean;
   hostId: string;
   maxPlayers: number;
   fedaiScore: number;
@@ -51,18 +64,27 @@ interface ServerLobbyRecord {
   createdAtMs: number;
 }
 
+export interface HitClaimOptions {
+  aimDir?: Vec3;
+  clientRttMs?: number;
+}
+
 export interface HitResolutionResult {
   lobbyId: string;
+  matchId: string;
   attackerId: string;
   attackerCallsign: string;
   targetId: string;
   targetCallsign: string;
   weaponId: WeaponId;
   isHeadshot: boolean;
+  wallbanged: boolean;
+  distanceMeters: number;
   damage: number;
   remainingHp: number;
   remainingArmor: number;
   eliminated: boolean;
+  matchCompleted: boolean;
   fedaiScore: number;
   hostileScore: number;
 }
@@ -91,12 +113,22 @@ const MODE_MAX_PLAYERS: Record<GameModeId, number> = {
   caravan_extraction: 8,
 };
 
+const MODE_TARGET_SCORE: Record<GameModeId, number> = {
+  otuken_5v5: 4,
+  raid_6v6: 15,
+  steppe_br: 7,
+  caravan_extraction: 5,
+};
+
+const MAX_PLAYER_SPEED_MPS = 18.0;
+const POSE_TELEPORT_SLACK_METERS = 3.5;
+
 function getTeamSpawnPoint(mode: GameModeId, team: LobbyTeam, slotIndex: number): { x: number; y: number; z: number } {
   const spread = ((slotIndex % 5) - 2) * 2.6;
   if (mode === 'otuken_5v5') {
     return team === 'fedai'
-      ? { x: spread, y: 0, z: 34 }
-      : { x: spread, y: 0, z: -34 };
+      ? { x: spread, y: 0, z: 29 }
+      : { x: spread, y: 0, z: -29 };
   }
   if (mode === 'raid_6v6') {
     return team === 'fedai'
@@ -108,8 +140,8 @@ function getTeamSpawnPoint(mode: GameModeId, team: LobbyTeam, slotIndex: number)
     return { x: Math.cos(angle) * 32, y: 0, z: Math.sin(angle) * 32 };
   }
   return team === 'fedai'
-    ? { x: spread, y: 0, z: 28 }
-    : { x: spread, y: 0, z: -28 };
+    ? { x: spread, y: 0, z: 26 }
+    : { x: spread, y: 0, z: -26 };
 }
 
 /**
@@ -125,6 +157,8 @@ export class PublicLobbyManager {
   private clientToLobby = new Map<string, string>();
   private heldReservations = new Map<string, HeldSessionReservation>();
   private seq = 1000;
+
+  constructor(private readonly defaultRegion: ServerRegionId = 'eu-central') {}
 
   getOnlinePlayerCount(): number {
     return this.clientToLobby.size;
@@ -144,9 +178,14 @@ export class PublicLobbyManager {
     const result: PublicLobbySummary[] = [];
     for (const lobby of this.lobbies.values()) {
       const host = lobby.players.get(lobby.hostId);
+      let rpSum = 0;
+      for (const p of lobby.players.values()) rpSum += p.rankedPoints;
+      const avgRankedPoints = lobby.players.size > 0 ? Math.round(rpSum / lobby.players.size) : 1000;
       result.push({
         lobbyId: lobby.lobbyId,
         mode: lobby.mode,
+        region: lobby.region,
+        avgRankedPoints,
         playerCount: lobby.players.size,
         maxPlayers: lobby.maxPlayers,
         status: lobby.status,
@@ -189,16 +228,26 @@ export class PublicLobbyManager {
    */
   quickMatch(clientId: string, rawReq: QuickMatchRequest, nowMs = Date.now()): LobbyStatePayload {
     const req = sanitizeQuickMatchRequest(rawReq);
+    const preferredRegion = rawReq?.region ? resolveServerRegion(rawReq.region) : this.defaultRegion;
 
     // Leave previous lobby first so a player is never duplicated across rooms
     this.leaveLobby(clientId);
 
-    // Prefer an existing public lobby for the same mode with available slots (prefer fuller lobbies first)
+    // Score open lobbies: prioritize same region, closest skill bracket, and fuller rooms
     let chosen: ServerLobbyRecord | null = null;
+    let bestScore = -Infinity;
     for (const lobby of this.lobbies.values()) {
       if (lobby.mode !== req.mode) continue;
       if (lobby.players.size >= lobby.maxPlayers) continue;
-      if (!chosen || lobby.players.size > chosen.players.size) {
+      let rpSum = 0;
+      for (const p of lobby.players.values()) rpSum += p.rankedPoints;
+      const avgRp = lobby.players.size > 0 ? rpSum / lobby.players.size : req.rankedPoints;
+      const regionBonus = lobby.region === preferredRegion ? 1000 : 0;
+      const skillPenalty = Math.min(400, Math.abs(avgRp - req.rankedPoints) * 0.4);
+      const fillBonus = lobby.players.size * 24;
+      const score = regionBonus + fillBonus - skillPenalty;
+      if (score > bestScore) {
+        bestScore = score;
         chosen = lobby;
       }
     }
@@ -208,8 +257,11 @@ export class PublicLobbyManager {
       const lobbyId = `${MODE_PREFIX[req.mode]}-${this.seq}`;
       chosen = {
         lobbyId,
+        matchId: `m_${crypto.randomBytes(6).toString('hex')}`,
         mode: req.mode,
+        region: preferredRegion,
         status: 'waiting',
+        matchSettled: false,
         hostId: clientId,
         maxPlayers: MODE_MAX_PLAYERS[req.mode],
         fedaiScore: 0,
@@ -356,6 +408,10 @@ export class PublicLobbyManager {
     // Allow host (or any player if match is already live) to deploy immediately
     if (lobby.status === 'waiting') {
       lobby.status = 'in_match';
+      lobby.matchSettled = false;
+      lobby.matchId = `m_${crypto.randomBytes(6).toString('hex')}`;
+      lobby.fedaiScore = 0;
+      lobby.hostileScore = 0;
       let idx = 0;
       for (const p of lobby.players.values()) {
         const spawn = getTeamSpawnPoint(lobby.mode, p.team, idx++);
@@ -364,9 +420,13 @@ export class PublicLobbyManager {
         p.z = spawn.z;
         p.hp = 100;
         p.armor = 50;
+        p.kills = 0;
+        p.headshots = 0;
+        p.deaths = 0;
         p.alive = true;
         p.respawnAtMs = null;
-        p.poseHistory = [{ tMs: nowMs, x: spawn.x, y: spawn.y, z: spawn.z }];
+        p.lastPoseMs = nowMs;
+        p.poseHistory = [{ tMs: nowMs, x: spawn.x, y: spawn.y, z: spawn.z, crouchBlend: 0 }];
       }
     }
     return this.getLobbySnapshot(lobbyId);
@@ -379,9 +439,32 @@ export class PublicLobbyManager {
     const player = lobby?.players.get(clientId);
     if (!lobby || !player || !player.alive) return null;
 
-    player.x = clampFinite(rawPose.x, -160, 160, player.x);
-    player.y = clampFinite(rawPose.y, -10, 45, player.y);
-    player.z = clampFinite(rawPose.z, -160, 160, player.z);
+    const nextX = clampFinite(rawPose.x, -160, 160, player.x);
+    const nextY = clampFinite(rawPose.y, -10, 45, player.y);
+    const nextZ = clampFinite(rawPose.z, -160, 160, player.z);
+
+    // Server-side anti-teleport movement speed check during live matches
+    if (lobby.status === 'in_match' && player.lastPoseMs > 0) {
+      const dtSec = Math.max(0.02, Math.min(2.0, (nowMs - player.lastPoseMs) / 1000));
+      const maxAllowedDist = MAX_PLAYER_SPEED_MPS * dtSec + POSE_TELEPORT_SLACK_METERS;
+      const moveDist = Math.hypot(nextX - player.x, nextY - player.y, nextZ - player.z);
+      if (moveDist > maxAllowedDist) {
+        const scale = maxAllowedDist / moveDist;
+        player.x += (nextX - player.x) * scale;
+        player.y += (nextY - player.y) * scale;
+        player.z += (nextZ - player.z) * scale;
+      } else {
+        player.x = nextX;
+        player.y = nextY;
+        player.z = nextZ;
+      }
+    } else {
+      player.x = nextX;
+      player.y = nextY;
+      player.z = nextZ;
+    }
+    player.lastPoseMs = nowMs;
+
     player.yaw = clampFinite(rawPose.yaw, -Math.PI * 4, Math.PI * 4, player.yaw);
     player.pitch = clampFinite(rawPose.pitch, -Math.PI * 0.55, Math.PI * 0.55, player.pitch);
     player.moveBlend = clampFinite(rawPose.moveBlend, 0, 1.25, 0);
@@ -391,7 +474,13 @@ export class PublicLobbyManager {
     if (rawPose.skinId) player.skinId = sanitizeWeaponSkinId(rawPose.skinId, player.skinId);
 
     // Record bounded 200ms pose history for cross-play lag-compensated hit verification
-    player.poseHistory.push({ tMs: nowMs, x: player.x, y: player.y, z: player.z });
+    player.poseHistory.push({
+      tMs: nowMs,
+      x: player.x,
+      y: player.y,
+      z: player.z,
+      crouchBlend: player.crouchBlend,
+    });
     if (player.poseHistory.length > 8) {
       player.poseHistory.shift();
     }
@@ -402,7 +491,7 @@ export class PublicLobbyManager {
     clientId: string,
     rewindMs: number,
     nowMs = Date.now()
-  ): { x: number; y: number; z: number } | null {
+  ): { x: number; y: number; z: number; crouchBlend: number } | null {
     const lobbyId = this.clientToLobby.get(clientId);
     if (!lobbyId) return null;
     const player = this.lobbies.get(lobbyId)?.players.get(clientId);
@@ -412,7 +501,7 @@ export class PublicLobbyManager {
     const targetTime = nowMs - clampedRewind;
     const hist = player.poseHistory;
     if (hist.length === 0) {
-      return { x: player.x, y: player.y, z: player.z };
+      return { x: player.x, y: player.y, z: player.z, crouchBlend: player.crouchBlend };
     }
     let best = hist[hist.length - 1];
     let bestDiff = Math.abs(best.tMs - targetTime);
@@ -423,7 +512,7 @@ export class PublicLobbyManager {
         bestDiff = diff;
       }
     }
-    return { x: best.x, y: best.y, z: best.z };
+    return { x: best.x, y: best.y, z: best.z, crouchBlend: best.crouchBlend };
   }
 
   recordPlayerFire(
@@ -450,14 +539,18 @@ export class PublicLobbyManager {
 
   /**
    * Server-authoritative PvP hit validation & damage calculation.
-   * Never trusts client damage values; enforces weapon damage table, team check,
-   * alive check, and rate limiting.
+   * Never trusts client damage or isHeadshot claims:
+   * - Re-validates 3D aim ray within weapon cone of server-tracked (yaw, pitch)
+   * - Rewinds target pose up to 200ms based on bounded RTT
+   * - Intersects ray against authoritative head sphere & torso cylinder within weapon max range
+   * - Checks 3D line-of-sight & wallbang occlusion against arena AABB geometry
+   * - Computes authoritative range falloff, wallbang attenuation, armor absorption, and scoring
    */
   processHitClaim(
     attackerId: string,
     targetId: string,
     weaponIdRaw: unknown,
-    isHeadshotRaw: unknown,
+    optionsOrLegacyHeadshot: HitClaimOptions | boolean = {},
     nowMs = Date.now()
   ): HitResolutionResult | null {
     if (attackerId === targetId) return null;
@@ -479,10 +572,45 @@ export class PublicLobbyManager {
     if (nowMs - attacker.lastHitClaimMs < minHitGapMs) {
       return null;
     }
+
+    const opts: HitClaimOptions =
+      typeof optionsOrLegacyHeadshot === 'object' && optionsOrLegacyHeadshot !== null
+        ? optionsOrLegacyHeadshot
+        : {};
+    const rewindMs =
+      typeof opts.clientRttMs === 'number' && Number.isFinite(opts.clientRttMs)
+        ? Math.max(0, Math.min(MAX_LAG_COMP_REWIND_MS, opts.clientRttMs * 0.5))
+        : 0;
+    const rewoundTarget =
+      this.getRewoundPlayerPosition(targetId, rewindMs, nowMs) ?? {
+        x: target.x,
+        y: target.y,
+        z: target.z,
+        crouchBlend: target.crouchBlend,
+      };
+
+    const shotCheck = validateAuthoritativeShot({
+      mode: lobby.mode,
+      weaponId,
+      attacker: {
+        x: attacker.x,
+        y: attacker.y,
+        z: attacker.z,
+        yaw: attacker.yaw,
+        pitch: attacker.pitch,
+        crouchBlend: attacker.crouchBlend,
+      },
+      target: rewoundTarget,
+      claimedAimDir: opts.aimDir,
+    });
+    if (!shotCheck.hit) {
+      return null;
+    }
+
     attacker.lastHitClaimMs = nowMs;
 
-    const isHeadshot = Boolean(isHeadshotRaw);
-    const damage = Math.round(spec.base * (isHeadshot ? spec.hsMult : 1));
+    const isHeadshot = shotCheck.isHeadshot;
+    const damage = shotCheck.damage;
 
     // Armor absorbs 40% of incoming damage while armor > 0
     let remainingDamage = damage;
@@ -494,33 +622,95 @@ export class PublicLobbyManager {
     target.hp = Math.max(0, target.hp - remainingDamage);
 
     let eliminated = false;
+    let matchCompleted = false;
     if (target.hp <= 0) {
       eliminated = true;
       target.alive = false;
       target.deaths += 1;
       target.respawnAtMs = nowMs + 3500;
       attacker.kills += 1;
+      if (isHeadshot) {
+        attacker.headshots += 1;
+      }
       if (attacker.team === 'fedai') {
         lobby.fedaiScore += 1;
       } else {
         lobby.hostileScore += 1;
       }
+      const targetScore = MODE_TARGET_SCORE[lobby.mode];
+      if (!lobby.matchSettled && (lobby.fedaiScore >= targetScore || lobby.hostileScore >= targetScore)) {
+        lobby.matchSettled = true;
+        matchCompleted = true;
+      }
     }
 
     return {
       lobbyId,
+      matchId: lobby.matchId,
       attackerId,
       attackerCallsign: attacker.callsign,
       targetId,
       targetCallsign: target.callsign,
       weaponId,
       isHeadshot,
+      wallbanged: shotCheck.wallbanged,
+      distanceMeters: shotCheck.distanceMeters,
       damage,
       remainingHp: target.hp,
       remainingArmor: target.armor,
       eliminated,
+      matchCompleted,
       fedaiScore: lobby.fedaiScore,
       hostileScore: lobby.hostileScore,
+    };
+  }
+
+  /**
+   * Builds authoritative match settlement summaries for every player in a lobby
+   * using strictly server-recorded combat stats.
+   */
+  getAuthoritativeLobbyMatchStats(lobbyId: string): AuthoritativePlayerMatchStats[] {
+    const lobby = this.lobbies.get(lobbyId);
+    if (!lobby) return [];
+    const results: AuthoritativePlayerMatchStats[] = [];
+    for (const p of lobby.players.values()) {
+      const victory =
+        p.team === 'fedai'
+          ? lobby.fedaiScore >= lobby.hostileScore && lobby.fedaiScore > 0
+          : lobby.hostileScore > lobby.fedaiScore;
+      results.push({
+        matchId: lobby.matchId,
+        lobbyId: lobby.lobbyId,
+        playerId: p.id,
+        mode: lobby.mode,
+        victory,
+        kills: p.kills,
+        headshots: p.headshots,
+        deaths: p.deaths,
+      });
+    }
+    return results;
+  }
+
+  getAuthoritativePlayerMatchStats(clientId: string): AuthoritativePlayerMatchStats | null {
+    const lobbyId = this.clientToLobby.get(clientId);
+    if (!lobbyId) return null;
+    const lobby = this.lobbies.get(lobbyId);
+    const p = lobby?.players.get(clientId);
+    if (!lobby || !p || lobby.status !== 'in_match') return null;
+    const victory =
+      p.team === 'fedai'
+        ? lobby.fedaiScore >= lobby.hostileScore && lobby.fedaiScore > 0
+        : lobby.hostileScore > lobby.fedaiScore;
+    return {
+      matchId: lobby.matchId,
+      lobbyId: lobby.lobbyId,
+      playerId: p.id,
+      mode: lobby.mode,
+      victory,
+      kills: p.kills,
+      headshots: p.headshots,
+      deaths: p.deaths,
     };
   }
 
@@ -540,7 +730,8 @@ export class PublicLobbyManager {
           player.x = spawn.x;
           player.y = spawn.y;
           player.z = spawn.z;
-          player.poseHistory = [{ tMs: nowMs, x: spawn.x, y: spawn.y, z: spawn.z }];
+          player.lastPoseMs = nowMs;
+          player.poseHistory = [{ tMs: nowMs, x: spawn.x, y: spawn.y, z: spawn.z, crouchBlend: 0 }];
           events.push({
             lobbyId: lobby.lobbyId,
             playerId: player.id,
@@ -612,6 +803,7 @@ export class PublicLobbyManager {
       hp: 100,
       armor: 50,
       kills: 0,
+      headshots: 0,
       deaths: 0,
       x: spawn.x,
       y: spawn.y,
@@ -625,8 +817,9 @@ export class PublicLobbyManager {
       lastFireMs: 0,
       lastHitClaimMs: -1_000_000,
       lastChatMs: 0,
+      lastPoseMs: 0,
       respawnAtMs: null,
-      poseHistory: [{ tMs: Date.now(), x: spawn.x, y: spawn.y, z: spawn.z }],
+      poseHistory: [{ tMs: Date.now(), x: spawn.x, y: spawn.y, z: spawn.z, crouchBlend: 0 }],
     };
 
     lobby.players.set(clientId, record);
@@ -648,6 +841,7 @@ export class PublicLobbyManager {
       hp: p.hp,
       armor: p.armor,
       kills: p.kills,
+      headshots: p.headshots,
       deaths: p.deaths,
       x: p.x,
       y: p.y,
